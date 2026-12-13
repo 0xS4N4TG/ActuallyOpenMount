@@ -97,21 +97,25 @@ func TestSwappedAndRolledBackFilesAreBlocked(t *testing.T) {
 	if got, err := s3.VFS.ReadFile("a.txt"); err == nil {
 		t.Fatalf("rolled-back file was read: %q", got)
 	}
-	// ...or gives b.txt's bytes the name a.txt.
-	bBytes, _ := os.ReadFile(byName["b.txt"])
-	_ = os.WriteFile(byName["a.txt"], bBytes, 0o600)
-	if got, err := s3.VFS.ReadFile("a.txt"); err == nil {
-		t.Fatalf("swapped file was read: %q", got)
-	}
-	if got, err := s3.VFS.ReadFile("b.txt"); err != nil || string(got) != "this is file b" {
-		t.Fatalf("untouched file: %q %v", got, err)
-	}
 	probs := man3.Problems()
 	if len(probs) != 1 || s3.DecryptPath(probs[0].Remote) != "a.txt" {
 		t.Fatalf("problems: %+v", probs)
 	}
 	s3.Close(time.Second)
 	_ = man3.Close(time.Second)
+
+	// ...or gives b.txt's bytes the name a.txt.
+	bBytes, _ := os.ReadFile(byName["b.txt"])
+	_ = os.WriteFile(byName["a.txt"], bBytes, 0o600)
+	s5, man5 := openTracked(t, dir, "cache5", m, state)
+	if got, err := s5.VFS.ReadFile("a.txt"); err == nil {
+		t.Fatalf("swapped file was read: %q", got)
+	}
+	if got, err := s5.VFS.ReadFile("b.txt"); err != nil || string(got) != "this is file b" {
+		t.Fatalf("untouched file: %q %v", got, err)
+	}
+	s5.Close(time.Second)
+	_ = man5.Close(time.Second)
 
 	// Without the manifest the old bytes would decrypt fine: the check is
 	// what stops them.

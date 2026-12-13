@@ -16,6 +16,7 @@ import (
 
 func init() {
 	vault.DefaultKDF = vault.KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1}
+	vault.KDFTarget = 0
 }
 
 type client struct {
@@ -326,5 +327,20 @@ func TestTamperedManifestStopsConnect(t *testing.T) {
 	}
 	if len(st.Integrity.Problems) != 0 || st.Integrity.Error != "" {
 		t.Fatalf("integrity: %+v", st.Integrity)
+	}
+}
+
+func TestPasswordStrengthRoute(t *testing.T) {
+	_, c, _ := newTestEngine(t)
+	var st vault.Strength
+	if code := c.do("POST", "/password/strength", map[string]string{"password": "qwerty123456!"}, &st); code != 200 || st.OK || st.Warning == "" {
+		t.Fatalf("weak: %d %+v", code, st)
+	}
+	if code := c.do("POST", "/password/strength", map[string]string{"password": "violet tractor cinnamon"}, &st); code != 200 || !st.OK || st.Score != 4 {
+		t.Fatalf("strong: %d %+v", code, st)
+	}
+	var out map[string]string
+	if code := c.do("POST", "/vault/create", map[string]string{"password": "January2026!!"}, &out); code != 403 || out["kind"] != "badKey" {
+		t.Fatalf("guessable password accepted: %d %v", code, out)
 	}
 }

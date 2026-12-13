@@ -18,6 +18,7 @@ import (
 
 func init() {
 	vault.DefaultKDF = vault.KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1}
+	vault.KDFTarget = 0
 }
 
 func openTest(t *testing.T, dir string, master vault.MasterKey, ctl *gate.Controller) *Stack {

@@ -4,6 +4,7 @@ import (
 	"encoding/base64"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestRecoveryKeyFormat(t *testing.T) {
@@ -111,6 +112,7 @@ func TestCryptSecretsStable(t *testing.T) {
 func init() {
 	// Keep tests fast; real vaults use DefaultKDF.
 	DefaultKDF = KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1}
+	KDFTarget = 0
 }
 
 func TestPassword(t *testing.T) {
@@ -153,7 +155,8 @@ func TestPassword(t *testing.T) {
 }
 
 func TestCheckPassword(t *testing.T) {
-	bad := []string{"short", "Password1234", "passwordpassword", "aaaaaaaaaaaaaaa", "qwerty123456!", "123456789012", "Sealdrive2026!"}
+	bad := []string{"short", "Password1234", "passwordpassword", "aaaaaaaaaaaaaaa", "qwerty123456!", "123456789012", "Sealdrive2026!",
+		"January2026!!", "P@ssw0rd2026!", "iloveyou12345", "abcdefghijklmnop", "1qaz2wsx3edc4rfv"}
 	for _, p := range bad {
 		if CheckPassword(p) == nil {
 			t.Errorf("accepted weak password %q", p)
@@ -164,6 +167,58 @@ func TestCheckPassword(t *testing.T) {
 		if err := CheckPassword(p); err != nil {
 			t.Errorf("rejected %q: %v", p, err)
 		}
+	}
+}
+
+func TestPasswordStrengthUsesNameAndEmail(t *testing.T) {
+	p := "sanatkumar2026"
+	if !PasswordStrength(p).OK {
+		t.Skip("scorer already rejects it without the inputs")
+	}
+	st := PasswordStrength(p, "sanat.kumar@example.com", "Sanat Kumar")
+	if st.OK || st.Warning == "" {
+		t.Fatalf("name in password accepted: %+v", st)
+	}
+	if CheckPassword(p, "sanat.kumar@example.com") == nil {
+		t.Fatal("CheckPassword ignored the email")
+	}
+	// Each weak pattern gets a plain hint.
+	for _, p := range []string{"qwertyuiopasdf", "abcdefghijklmn", "January2026!!", "Password1234"} {
+		if st := PasswordStrength(p); st.OK || st.Warning == "" || st.Score > 3 {
+			t.Errorf("%q: %+v", p, st)
+		}
+	}
+	// Very long input is scored quickly.
+	long := strings.Repeat("violet tractor cinnamon ", 200)
+	start := time.Now()
+	if !PasswordStrength(long).OK {
+		t.Fatal("long passphrase rejected")
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("scoring took %v", d)
+	}
+}
+
+func TestTuneKDF(t *testing.T) {
+	floor := KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1}
+	p := TuneKDF(200*time.Millisecond, floor)
+	if p.Time < floor.Time || p.Memory < floor.Memory || p.Threads != floor.Threads {
+		t.Fatalf("weaker than the floor: %+v", p)
+	}
+	if !p.withSalt().valid() {
+		t.Fatalf("invalid: %+v", p)
+	}
+	p.Salt = base64.StdEncoding.EncodeToString(make([]byte, 16))
+	start := time.Now()
+	if _, err := p.key("x"); err != nil {
+		t.Fatal(err)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("tuned cost far over target: %v for %+v", d, p)
+	}
+	// A tiny target keeps the floor.
+	if q := TuneKDF(time.Nanosecond, floor); q.Time != floor.Time {
+		t.Fatalf("tiny target: %+v", q)
 	}
 }
 

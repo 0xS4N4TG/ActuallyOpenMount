@@ -404,6 +404,9 @@ func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error
 	} else if m != nil {
 		return nil, ErrOrphanData
 	}
+	if err := e.checkPassword(password); err != nil {
+		return nil, err
+	}
 	master, rec := vault.NewMasterKey(), vault.NewRecoveryKey()
 	vf, err := vault.New(master, rec, acct.UserID, password)
 	if err != nil {
@@ -460,6 +463,9 @@ func (e *Engine) Recover(ctx context.Context, recovery, newPassword string) (*Ke
 		return nil, err
 	}
 	if newPassword != "" {
+		if err := e.checkPassword(newPassword); err != nil {
+			return nil, err
+		}
 		nv := *vf
 		if err := nv.ChangePassword(m, newPassword); err != nil {
 			return nil, err
@@ -469,6 +475,25 @@ func (e *Engine) Recover(ctx context.Context, recovery, newPassword string) (*Ke
 		}
 	}
 	return &Keys{MasterKey: m.String(), VaultID: vf.VaultID}, nil
+}
+
+// passwordInputs are words about the person a guesser would try first.
+func (e *Engine) passwordInputs() []string {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.account == nil {
+		return nil
+	}
+	return []string{e.account.Email, e.account.Name}
+}
+
+// PasswordStrength scores a password for the setup screen's meter.
+func (e *Engine) PasswordStrength(password string) vault.Strength {
+	return vault.PasswordStrength(password, e.passwordInputs()...)
+}
+
+func (e *Engine) checkPassword(password string) error {
+	return vault.CheckPassword(password, e.passwordInputs()...)
 }
 
 // CheckKey reports whether a stored master key still matches the vault.
@@ -492,6 +517,9 @@ func (e *Engine) ChangePassword(ctx context.Context, masterKey, newPassword stri
 	}
 	m, err := vault.ParseMasterKey(masterKey)
 	if err != nil {
+		return err
+	}
+	if err := e.checkPassword(newPassword); err != nil {
 		return err
 	}
 	nv := *vf

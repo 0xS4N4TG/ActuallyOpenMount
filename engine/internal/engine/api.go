@@ -163,6 +163,14 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		return m{"path": p}, err
 	})
 
+	post("/password/strength", func(r *http.Request) (any, error) {
+		var in struct{ Password string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return e.PasswordStrength(in.Password), nil
+	})
+
 	post("/integrity/trust", func(r *http.Request) (any, error) {
 		var in struct{ MasterKey string }
 		if err := decode(r, &in); err != nil {

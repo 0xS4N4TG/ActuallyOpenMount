@@ -21,9 +21,13 @@ import (
 	"encoding/json"
 	"errors"
 	"fmt"
+	"math"
 	"strings"
 	"time"
 	"unicode"
+
+	"github.com/trustelem/zxcvbn"
+	"github.com/trustelem/zxcvbn/match"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -55,7 +59,7 @@ var (
 	// ErrWeakPassword means the password is too short to protect the key.
 	ErrWeakPassword = errors.New("use a password of at least 12 characters")
 	// ErrCommonPassword means the password is long enough but easy to guess.
-	ErrCommonPassword = errors.New("that password is too easy to guess; try a few unrelated words")
+	ErrCommonPassword = errors.New("that password is too easy to guess.")
 )
 
 // MinPasswordLength is the shortest password Sealdrive accepts. Anyone who
@@ -63,42 +67,98 @@ var (
 // the floor is higher than a typical sign-in password.
 const MinPasswordLength = 12
 
-// commonParts are pieces that make a password easy to guess when they are
-// most of it.
-var commonParts = []string{
-	"password", "passw0rd", "qwerty", "asdf", "zxcv", "123456", "654321",
-	"abc123", "letmein", "welcome", "admin", "iloveyou", "monkey", "dragon",
-	"sunshine", "princess", "football", "baseball", "master", "login",
-	"google", "sealdrive", "secret", "changeme", "trustno1", "default",
+// MinGuessesLog10 is how many guesses (as a power of ten) a password must
+// take by zxcvbn's estimate: 10^10, zxcvbn's top score. Anyone who controls
+// the Google account can copy vault.json and guess offline, so the bar is
+// higher than for a sign-in password.
+const MinGuessesLog10 = 10
+
+// maxScored is how much of a password is scored. zxcvbn gets slow on very
+// long input, and the start of a password shows its patterns.
+const maxScored = 72
+
+// baseInputs are words zxcvbn should treat as known to an attacker.
+var baseInputs = []string{"sealdrive", "google", "drive", "gmail", "openmount", "mount", "encrypt", "vault"}
+
+// Strength is how hard a password is to guess.
+type Strength struct {
+	Score   int     `json:"score"` // 0 (weakest) to 4, as zxcvbn scores it
+	Log10   float64 `json:"log10"` // estimated guesses, as a power of ten
+	OK      bool    `json:"ok"`
+	Warning string  `json:"warning,omitempty"`
+}
+
+// PasswordStrength estimates a password with zxcvbn. userInputs are words
+// an attacker would try first, such as the person's name and email.
+func PasswordStrength(password string, userInputs ...string) Strength {
+	r := []rune(password)
+	scored := password
+	if len(r) > maxScored {
+		scored = string(r[:maxScored])
+	}
+	inputs := append([]string{}, baseInputs...)
+	for _, in := range userInputs {
+		in = strings.ToLower(strings.TrimSpace(in))
+		if in == "" {
+			continue
+		}
+		inputs = append(inputs, in)
+		// "sanat.kumar@gmail.com" -> "sanat.kumar", "sanat", "kumar"
+		local, _, _ := strings.Cut(in, "@")
+		inputs = append(inputs, local)
+		inputs = append(inputs, strings.FieldsFunc(local, func(c rune) bool { return !unicode.IsLetter(c) && !unicode.IsDigit(c) })...)
+	}
+	res := zxcvbn.PasswordStrength(scored, inputs)
+	st := Strength{Score: res.Score}
+	if res.Guesses > 0 {
+		st.Log10 = math.Round(math.Log10(res.Guesses)*10) / 10
+	}
+	switch {
+	case len(r) < MinPasswordLength:
+		st.Warning = fmt.Sprintf("Use at least %d characters.", MinPasswordLength)
+	case st.Log10 < MinGuessesLog10:
+		st.Warning = weakness(res.Sequence)
+	default:
+		st.OK = true
+	}
+	return st
+}
+
+// weakness names the pattern that makes a password easy to guess.
+func weakness(seq []*match.Match) string {
+	for _, m := range seq {
+		switch m.Pattern {
+		case "dictionary":
+			switch {
+			case m.DictionaryName == "user_inputs":
+				return "Leave out your name, your email and the app's name."
+			case m.DictionaryName == "passwords":
+				return "Part of this is a very common password."
+			case m.L33t:
+				return "Swapping letters for symbols (like @ for a) doesn't help much."
+			case strings.HasSuffix(m.DictionaryName, "names"):
+				return "Names are easy to guess, add more unrelated words."
+			}
+		case "spatial":
+			return "Rows of keys like qwerty are easy to guess."
+		case "repeat":
+			return "Repeated letters or words are easy to guess."
+		case "sequence":
+			return "Runs like abc or 1234 are easy to guess."
+		case "date", "regex":
+			return "Dates and years are easy to guess."
+		}
+	}
+	return "Make it longer: a few unrelated words work well."
 }
 
 // CheckPassword reports whether a password is strong enough to seal the key.
-func CheckPassword(password string) error {
-	r := []rune(password)
-	if len(r) < MinPasswordLength {
+func CheckPassword(password string, userInputs ...string) error {
+	if len([]rune(password)) < MinPasswordLength {
 		return ErrWeakPassword
 	}
-	distinct := map[rune]bool{}
-	for _, c := range r {
-		distinct[c] = true
-	}
-	if len(distinct) < 6 {
-		return ErrCommonPassword
-	}
-	// Strip well-known pieces and any digits or symbols around them; what is
-	// left has to still be a reasonable length on its own.
-	rest := strings.ToLower(password)
-	for _, p := range commonParts {
-		rest = strings.ReplaceAll(rest, p, "")
-	}
-	letters := 0
-	for _, c := range rest {
-		if unicode.IsLetter(c) {
-			letters++
-		}
-	}
-	if len([]rune(rest)) < 8 || letters < 4 {
-		return ErrCommonPassword
+	if st := PasswordStrength(password, userInputs...); !st.OK {
+		return fmt.Errorf("%w %s", ErrCommonPassword, st.Warning)
 	}
 	return nil
 }
@@ -344,7 +404,7 @@ func New(master MasterKey, rec RecoveryKey, userID, password string) (*File, err
 		KeyCheck:        master.KeyCheck(),
 		Cipher:          CipherDescription,
 	}
-	if err := f.setPassword(master, password, DefaultKDF); err != nil {
+	if err := f.setPassword(master, password, chooseKDF()); err != nil {
 		return nil, err
 	}
 	return f, nil
@@ -353,6 +413,60 @@ func New(master MasterKey, rec RecoveryKey, userID, password string) (*File, err
 func (f *File) passwordAAD() []byte {
 	b := []byte(infoPasswordAAD + "|" + f.VaultID + "|")
 	return binary.BigEndian.AppendUint32(b, f.PasswordKDF.Memory)
+}
+
+// KDFTarget is about how long unlocking should take on the Mac that sets
+// the password. Setup measures Argon2id there and raises the cost until it
+// takes that long. 0 skips the measurement and uses DefaultKDF (tests).
+var KDFTarget = time.Second
+
+// TuneKDF measures Argon2id on this machine and returns settings that take
+// about target, never weaker than floor and within the limits every Mac
+// accepts. More memory is tried first, since it slows guessing hardware
+// most; then passes are added until the target is reached.
+func TuneKDF(target time.Duration, floor KDFParams) KDFParams {
+	p := floor
+	p.Salt = ""
+	measure := func(q KDFParams) time.Duration {
+		q.Time = 1
+		q.Salt = base64.StdEncoding.EncodeToString(make([]byte, 16))
+		start := time.Now()
+		if _, err := q.key("benchmark password"); err != nil {
+			return 0
+		}
+		return time.Since(start)
+	}
+	// 512 MiB when one pass is quick enough here; slower or smaller Macs
+	// that unlock later also have to run it.
+	big := p
+	big.Memory = max(p.Memory, 512*1024)
+	per := measure(big)
+	if per > 0 && per*4 <= target {
+		p.Memory = big.Memory
+	} else {
+		per = measure(p)
+	}
+	if per <= 0 {
+		return floor
+	}
+	passes := uint32(target / per)
+	p.Time = min(max(passes, floor.Time), 8)
+	if !p.withSalt().valid() {
+		return floor
+	}
+	return p
+}
+
+func (p KDFParams) withSalt() KDFParams {
+	p.Salt = base64.StdEncoding.EncodeToString(make([]byte, 16))
+	return p
+}
+
+func chooseKDF() KDFParams {
+	if KDFTarget <= 0 {
+		return DefaultKDF
+	}
+	return TuneKDF(KDFTarget, DefaultKDF)
 }
 
 func (f *File) setPassword(master MasterKey, password string, params KDFParams) error {
@@ -382,7 +496,7 @@ func (f *File) ChangePassword(master MasterKey, newPassword string) error {
 	if err := f.Check(master); err != nil {
 		return err
 	}
-	return f.setPassword(master, newPassword, DefaultKDF)
+	return f.setPassword(master, newPassword, chooseKDF())
 }
 
 // Unlock opens the master key with the user's password.
