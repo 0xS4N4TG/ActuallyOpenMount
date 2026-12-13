@@ -1,0 +1,321 @@
+import AppKit
+import SwiftUI
+import UniformTypeIdentifiers
+
+struct OnboardingView: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Spacer(minLength: 20)
+            content
+                .frame(maxWidth: 440)
+                .padding(.horizontal, 30)
+            Spacer(minLength: 20)
+            if let a = model.account, showsAccount {
+                HStack(spacing: 6) {
+                    Text("Signed in as \(a.email)").foregroundStyle(.secondary)
+                    Button("Use another account") { Task { await model.signOut() } }.buttonStyle(.link)
+                }
+                .font(.system(size: 11))
+                .padding(.bottom, 14)
+            }
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private var showsAccount: Bool {
+        switch model.phase {
+        case .createPassword, .unlock, .recover: return true
+        default: return false
+        }
+    }
+
+    @ViewBuilder
+    private var content: some View {
+        switch model.phase {
+        case .starting, .checking:
+            VStack(spacing: 14) {
+                AppLogo(size: 72)
+                ProgressView()
+                Text(model.phase == .starting ? "Starting Sealdrive…" : "Looking for your drive…").foregroundStyle(.secondary)
+            }
+        case .failed(let message):
+            VStack(spacing: 14) {
+                AppLogo(size: 72)
+                Text("Sealdrive couldn't start").font(.system(size: 18, weight: .semibold))
+                Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Button("Try Again") { Task { await model.resume() } }.buttonStyle(.borderedProminent)
+            }
+        case .signedOut:
+            WelcomeStep()
+        case .signingIn:
+            VStack(spacing: 14) {
+                AppLogo(size: 72)
+                Text("Finish signing in in your browser").font(.system(size: 18, weight: .semibold))
+                Text("Google asks you to let Sealdrive use its own folder in your Drive. Sealdrive can't see your other files.")
+                    .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                ProgressView().padding(.top, 4)
+                Button("Cancel") { model.cancelSignIn() }
+            }
+        case .createPassword:
+            CreatePasswordStep()
+        case .showRecoveryKey(let key):
+            RecoveryKeyView(key: key, title: "Save your recovery key",
+                            subtitle: "It's the only way back into your files if you forget your password. Sealdrive can't reset it for you.") {
+                Task { await model.finishRecoveryKey() }
+            }
+        case .unlock:
+            UnlockStep()
+        case .recover:
+            RecoverStep()
+        case .ready:
+            EmptyView()
+        }
+    }
+}
+
+private struct WelcomeStep: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 16) {
+            AppLogo(size: 88)
+            Text("Sealdrive").font(.system(size: 28, weight: .bold))
+            Text("An encrypted drive in Finder, stored in your own Google Drive. Files are locked on this Mac before they upload, so only you can open them.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            VStack(alignment: .leading, spacing: 8) {
+                feature("lock.fill", "Encrypted on your Mac, names included")
+                feature("externaldrive.fill", "Shows up in Finder, takes zero bytes until you open a file")
+                feature("play.circle.fill", "Big files stream, no waiting for the whole download")
+                feature("laptopcomputer.and.iphone", "Open it on your other Macs with your password")
+            }
+            .padding(.vertical, 6)
+            Button {
+                model.signIn()
+            } label: {
+                Label("Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
+                    .frame(maxWidth: 260)
+            }
+            .buttonStyle(.borderedProminent).controlSize(.large)
+            ErrorLine(text: model.message)
+            Text("Free and open source under the GPL-3.0 licence.").font(.system(size: 11)).foregroundStyle(.secondary)
+        }
+    }
+
+    private func feature(_ icon: String, _ text: String) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: icon).foregroundStyle(Theme.accent).frame(width: 20)
+            Text(text).font(.system(size: 13))
+        }
+    }
+}
+
+struct PasswordFields: View {
+    @Binding var password: String
+    @Binding var confirm: String
+    static let minLength = 10
+
+    static func isValid(_ p: String, _ c: String) -> Bool { p.count >= minLength && p == c }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            SecureField("Password (at least \(Self.minLength) characters)", text: $password)
+                .textFieldStyle(.roundedBorder)
+            SecureField("Type it again", text: $confirm)
+                .textFieldStyle(.roundedBorder)
+            HStack(spacing: 6) {
+                strengthBar
+                Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
+            }
+        }
+    }
+
+    private var score: Int {
+        var s = 0
+        if password.count >= Self.minLength { s += 1 }
+        if password.count >= 14 { s += 1 }
+        let kinds = [password.contains(where: \.isLowercase), password.contains(where: \.isUppercase),
+                     password.contains(where: \.isNumber), password.contains(where: { !$0.isLetter && !$0.isNumber })]
+        if kinds.filter({ $0 }).count >= 3 { s += 1 }
+        if password.count >= 20 { s += 1 }
+        return s
+    }
+
+    private var strengthBar: some View {
+        HStack(spacing: 3) {
+            ForEach(0..<4) { i in
+                Capsule().fill(i < score ? (score >= 3 ? Theme.accent : Theme.warn) : Color.secondary.opacity(0.2))
+                    .frame(width: 22, height: 4)
+            }
+        }
+    }
+
+    private var hint: String {
+        if password.isEmpty { return "A long phrase is best." }
+        if password.count < Self.minLength { return "Too short." }
+        if !confirm.isEmpty && confirm != password { return "The two don't match." }
+        return score >= 3 ? "Strong." : "OK. Longer is safer."
+    }
+}
+
+private struct CreatePasswordStep: View {
+    @EnvironmentObject var model: AppModel
+    @State private var password = ""
+    @State private var confirm = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            AppLogo(size: 56)
+            Text("Choose a Sealdrive password").font(.system(size: 20, weight: .semibold))
+            Text("You type it once on each new Mac to unlock your files. It locks your key before the key is stored in a hidden folder of your Google Drive, so Google can't read it.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            PasswordFields(password: $password, confirm: $confirm)
+            Callout(systemImage: "exclamationmark.shield.fill", title: "Pick one you don't use anywhere else",
+                    text: "Anyone with this password and access to your Google account could open your files.")
+            ErrorLine(text: model.message)
+            HStack {
+                Spacer()
+                if model.working { ProgressView().controlSize(.small) }
+                Button("Continue") { Task { await model.createVault(password: password) } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.working || !PasswordFields.isValid(password, confirm))
+            }
+        }
+    }
+}
+
+/// Shows a recovery key once, in eight groups of four.
+struct RecoveryKeyView: View {
+    var key: String
+    var title: String
+    var subtitle: String
+    var onDone: () -> Void
+    @State private var saved = false
+    @State private var copied = false
+
+    private var groups: [String] { key.split(separator: "-").map(String.init) }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(Theme.accent)
+            Text(title).font(.system(size: 20, weight: .semibold))
+            Text(subtitle).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
+                ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
+                    Text(g)
+                        .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                        .frame(maxWidth: .infinity)
+                        .padding(.vertical, 8)
+                        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.soft))
+                }
+            }
+            .textSelection(.enabled)
+            HStack {
+                Button(copied ? "Copied" : "Copy") {
+                    NSPasteboard.general.clearContents()
+                    NSPasteboard.general.setString(key, forType: .string)
+                    copied = true
+                }
+                Button("Save as Text File…") { saveToFile() }
+                Button("Print…") { printKey() }
+            }
+            Callout(systemImage: "exclamationmark.triangle.fill", title: "Keep it somewhere safe, not only on this Mac",
+                    text: "A password manager or paper in a safe place both work. If you lose your password and this key, nobody can open your files.")
+            Toggle("I've saved my recovery key", isOn: $saved)
+            HStack {
+                Spacer()
+                Button("Continue", action: onDone)
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(!saved)
+            }
+        }
+    }
+
+    private var keyText: String {
+        "Sealdrive recovery key\n\n\(key)\n\nKeep this somewhere safe. With your Google account it opens your encrypted files.\n"
+    }
+
+    private func saveToFile() {
+        let panel = NSSavePanel()
+        panel.nameFieldStringValue = "Sealdrive Recovery Key.txt"
+        panel.allowedContentTypes = [.plainText]
+        if panel.runModal() == .OK, let url = panel.url {
+            try? keyText.write(to: url, atomically: true, encoding: .utf8)
+        }
+    }
+
+    private func printKey() {
+        let view = NSTextView(frame: NSRect(x: 0, y: 0, width: 480, height: 200))
+        view.string = keyText
+        view.font = NSFont.monospacedSystemFont(ofSize: 14, weight: .regular)
+        NSPrintOperation(view: view).run()
+    }
+}
+
+private struct UnlockStep: View {
+    @EnvironmentObject var model: AppModel
+    @State private var password = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            AppLogo(size: 56)
+            Text("Unlock Sealdrive").font(.system(size: 20, weight: .semibold))
+            Text("This Google account already has a Sealdrive. Type its password to open your files on this Mac.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            SecureField("Sealdrive password", text: $password)
+                .textFieldStyle(.roundedBorder)
+                .onSubmit { unlock() }
+            ErrorLine(text: model.message)
+            HStack {
+                Button("Forgot password?") { model.message = nil; model.phase = .recover }.buttonStyle(.link)
+                Spacer()
+                if model.working { ProgressView().controlSize(.small) }
+                Button("Unlock") { unlock() }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.working || password.isEmpty)
+            }
+        }
+    }
+
+    private func unlock() {
+        guard !password.isEmpty, !model.working else { return }
+        Task { await model.unlock(password: password) }
+    }
+}
+
+private struct RecoverStep: View {
+    @EnvironmentObject var model: AppModel
+    @State private var key = ""
+    @State private var password = ""
+    @State private var confirm = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(Theme.accent)
+            Text("Use your recovery key").font(.system(size: 20, weight: .semibold))
+            Text("Type the 32-character key you saved when you set up Sealdrive. Case and dashes don't matter. Then choose a new password.")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            TextField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $key)
+                .textFieldStyle(.roundedBorder)
+                .font(.system(size: 14, design: .monospaced))
+            PasswordFields(password: $password, confirm: $confirm)
+            ErrorLine(text: model.message)
+            HStack {
+                Button("Back") { model.message = nil; model.phase = .unlock }.buttonStyle(.link)
+                Spacer()
+                if model.working { ProgressView().controlSize(.small) }
+                Button("Unlock") { Task { await model.recover(recoveryKey: key, newPassword: password) } }
+                    .buttonStyle(.borderedProminent)
+                    .keyboardShortcut(.defaultAction)
+                    .disabled(model.working || key.count < 32 || !PasswordFields.isValid(password, confirm))
+            }
+        }
+    }
+}

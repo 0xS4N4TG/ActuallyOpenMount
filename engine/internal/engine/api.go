@@ -1,0 +1,236 @@
+package engine
+
+import (
+	"context"
+	"crypto/subtle"
+	"encoding/json"
+	"errors"
+	"io/fs"
+	"net/http"
+	"os"
+	"strconv"
+	"time"
+
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
+	rfs "github.com/rclone/rclone/fs"
+)
+
+// Handler returns the control API. Every request must carry
+// "Authorization: Bearer <APIToken>".
+func (e *Engine) Handler(shutdown func()) http.Handler {
+	mux := http.NewServeMux()
+	type m = map[string]any
+
+	post := func(pattern string, fn func(r *http.Request) (any, error)) {
+		mux.HandleFunc("POST "+pattern, func(w http.ResponseWriter, r *http.Request) { v, err := fn(r); reply(w, v, err) })
+	}
+	get := func(pattern string, fn func(r *http.Request) (any, error)) {
+		mux.HandleFunc("GET "+pattern, func(w http.ResponseWriter, r *http.Request) { v, err := fn(r); reply(w, v, err) })
+	}
+
+	get("/status", func(r *http.Request) (any, error) { return e.Status(), nil })
+
+	post("/auth/start", func(r *http.Request) (any, error) {
+		u, err := e.StartSignIn()
+		return m{"url": u}, err
+	})
+	post("/auth/wait", func(r *http.Request) (any, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		defer cancel()
+		tok, acct, err := e.WaitSignIn(ctx)
+		return m{"token": tok, "account": acct}, err
+	})
+	post("/auth/cancel", func(r *http.Request) (any, error) { e.CancelSignIn(); return m{}, nil })
+	post("/session", func(r *http.Request) (any, error) {
+		var in struct{ Token string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		acct, err := e.OpenSession(r.Context(), in.Token)
+		return m{"account": acct}, err
+	})
+	get("/session/token", func(r *http.Request) (any, error) {
+		t, gen := e.Token()
+		return m{"token": t, "tokenGen": gen}, nil
+	})
+	post("/signout", func(r *http.Request) (any, error) { return m{}, e.SignOut() })
+
+	get("/vault", func(r *http.Request) (any, error) { return e.Vault(r.Context()) })
+	post("/vault/create", func(r *http.Request) (any, error) {
+		var in struct{ Password string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return e.CreateVault(r.Context(), in.Password)
+	})
+	post("/vault/unlock", func(r *http.Request) (any, error) {
+		var in struct{ Password string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return e.Unlock(r.Context(), in.Password)
+	})
+	post("/vault/recover", func(r *http.Request) (any, error) {
+		var in struct{ RecoveryKey, NewPassword string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return e.Recover(r.Context(), in.RecoveryKey, in.NewPassword)
+	})
+	post("/vault/check", func(r *http.Request) (any, error) {
+		var in struct{ MasterKey string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.CheckKey(r.Context(), in.MasterKey)
+	})
+	post("/vault/password", func(r *http.Request) (any, error) {
+		var in struct{ MasterKey, NewPassword string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.ChangePassword(r.Context(), in.MasterKey, in.NewPassword)
+	})
+	post("/vault/recovery-key", func(r *http.Request) (any, error) {
+		var in struct{ MasterKey string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		k, err := e.NewRecoveryKey(r.Context(), in.MasterKey)
+		return m{"recoveryKey": k}, err
+	})
+
+	post("/drive/connect", func(r *http.Request) (any, error) {
+		var in ConnectOptions
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		err := e.Connect(r.Context(), in)
+		if err != nil {
+			e.mu.Lock()
+			e.lastErr = err.Error()
+			e.mu.Unlock()
+		}
+		return e.Status(), err
+	})
+	post("/drive/eject", func(r *http.Request) (any, error) { err := e.Eject(); return e.Status(), err })
+	post("/uploads/pause", func(r *http.Request) (any, error) { e.SetPaused(true); return e.Status(), nil })
+	post("/uploads/resume", func(r *http.Request) (any, error) { e.SetPaused(false); return e.Status(), nil })
+
+	get("/files", func(r *http.Request) (any, error) { return e.List(r.URL.Query().Get("path")) })
+	post("/files/delete", func(r *http.Request) (any, error) {
+		var in struct{ Path string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.Delete(in.Path)
+	})
+	get("/search", func(r *http.Request) (any, error) {
+		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
+		if limit <= 0 || limit > 200 {
+			limit = 30
+		}
+		return e.Search(r.Context(), r.URL.Query().Get("q"), limit)
+	})
+
+	get("/trash", func(r *http.Request) (any, error) { return e.Trash(r.Context()) })
+	post("/trash/restore", func(r *http.Request) (any, error) {
+		var in struct{ ID string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.RestoreDeleted(r.Context(), in.ID)
+	})
+	post("/trash/delete", func(r *http.Request) (any, error) {
+		var in struct{ ID string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.DeleteForever(r.Context(), in.ID)
+	})
+
+	get("/versions", func(r *http.Request) (any, error) { return e.Versions(r.Context(), r.URL.Query().Get("path")) })
+	post("/versions/restore", func(r *http.Request) (any, error) {
+		var in struct {
+			Path, RevisionID string
+			AsCopy           bool
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		p, err := e.RestoreVersion(r.Context(), in.Path, in.RevisionID, in.AsCopy)
+		return m{"path": p}, err
+	})
+
+	get("/offline", func(r *http.Request) (any, error) { return e.Offline(), nil })
+	post("/offline", func(r *http.Request) (any, error) {
+		var in struct {
+			Path string
+			Keep bool
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.SetOffline(in.Path, in.Keep)
+	})
+
+	post("/shutdown", func(r *http.Request) (any, error) {
+		go func() {
+			_ = e.Eject()
+			shutdown()
+		}()
+		return m{}, nil
+	})
+
+	token := []byte("Bearer " + e.cfg.APIToken)
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if len(e.cfg.APIToken) < 16 || subtle.ConstantTimeCompare([]byte(r.Header.Get("Authorization")), token) != 1 {
+			http.Error(w, `{"error":"unauthorized"}`, http.StatusUnauthorized)
+			return
+		}
+		// Only the app on this Mac talks to us; refuse browsers.
+		if r.Header.Get("Origin") != "" {
+			http.Error(w, `{"error":"forbidden"}`, http.StatusForbidden)
+			return
+		}
+		mux.ServeHTTP(w, r)
+	})
+}
+
+func decode(r *http.Request, v any) error {
+	dec := json.NewDecoder(http.MaxBytesReader(nil, r.Body, 1<<20))
+	if err := dec.Decode(v); err != nil {
+		return badRequest{err}
+	}
+	return nil
+}
+
+type badRequest struct{ error }
+
+func reply(w http.ResponseWriter, v any, err error) {
+	w.Header().Set("Content-Type", "application/json")
+	if err != nil {
+		code := http.StatusInternalServerError
+		kind := "error"
+		var br badRequest
+		switch {
+		case errors.As(err, &br):
+			code, kind = http.StatusBadRequest, "badRequest"
+		case errors.Is(err, ErrNotSignedIn):
+			code, kind = http.StatusUnauthorized, "notSignedIn"
+		case errors.Is(err, ErrNoVault):
+			code, kind = http.StatusNotFound, "noVault"
+		case errors.Is(err, ErrNotConnected):
+			code, kind = http.StatusConflict, "notConnected"
+		case errors.Is(err, vault.ErrWrongPassword), errors.Is(err, vault.ErrWrongRecoveryKey),
+			errors.Is(err, vault.ErrBadRecoveryKey), errors.Is(err, vault.ErrWrongMasterKey), errors.Is(err, vault.ErrWeakPassword):
+			code, kind = http.StatusForbidden, "badKey"
+		case errors.Is(err, fs.ErrNotExist), errors.Is(err, os.ErrNotExist), errors.Is(err, rfs.ErrorObjectNotFound), errors.Is(err, rfs.ErrorDirNotFound):
+			code, kind = http.StatusNotFound, "notFound"
+		}
+		w.WriteHeader(code)
+		_ = json.NewEncoder(w).Encode(map[string]string{"error": err.Error(), "kind": kind})
+		return
+	}
+	_ = json.NewEncoder(w).Encode(v)
+}

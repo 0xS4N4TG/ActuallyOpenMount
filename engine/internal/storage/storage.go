@@ -1,0 +1,350 @@
+// Package storage builds Sealdrive's rclone stack:
+//
+//	Finder -> NFS -> rclone VFS (full cache) -> crypt -> gate -> Google Drive
+//
+// In Drive, encrypted files live in "Sealdrive/data" in My Drive, and
+// vault.json (the sealed master key) lives in the hidden app data folder.
+package storage
+
+import (
+	"bytes"
+	"context"
+	"errors"
+	"fmt"
+	"io"
+	"os"
+	"path/filepath"
+	"strings"
+	"time"
+
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/gate"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
+	"github.com/rclone/rclone/backend/crypt"
+	"github.com/rclone/rclone/backend/drive"
+	"github.com/rclone/rclone/backend/local"
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/cache"
+	"github.com/rclone/rclone/fs/config"
+	"github.com/rclone/rclone/fs/config/configmap"
+	"github.com/rclone/rclone/fs/config/obscure"
+	"github.com/rclone/rclone/fs/object"
+	"github.com/rclone/rclone/fs/operations"
+	"github.com/rclone/rclone/lib/encoder"
+	"github.com/rclone/rclone/vfs"
+	"github.com/rclone/rclone/vfs/vfscommon"
+)
+
+// Names used inside rclone. They only matter for the cache layout.
+const (
+	baseName  = "sdbase"
+	dataName  = "sddata"
+	cryptName = "sealdrive"
+	// DataFolder is where encrypted files live, inside the top folder.
+	DataFolder = "data"
+)
+
+// Backend says where the files are kept.
+type Backend struct {
+	// Google Drive (normal use).
+	ClientID     string
+	ClientSecret string
+	TokenJSON    string // oauth2 token as JSON, from sign-in
+	TopFolder    string // folder in My Drive, default "Sealdrive"
+	// OnToken is called when rclone refreshes the token.
+	OnToken func(tokenJSON string)
+
+	// LocalDir, when set, keeps everything in a local folder instead of
+	// Google Drive. For development and tests only.
+	LocalDir string
+}
+
+func (b *Backend) top() string {
+	if b.TopFolder == "" {
+		return "Sealdrive"
+	}
+	return strings.Trim(b.TopFolder, "/")
+}
+
+// IsLocal reports whether this is the local test backend.
+func (b *Backend) IsLocal() bool { return b.LocalDir != "" }
+
+// withDefaults returns a config mapper for a backend type that reads the
+// given values first and the backend's defaults after that. It never
+// touches an rclone config file. Values rclone writes back (the refreshed
+// Google token) go to onSet.
+func withDefaults(backendType string, values configmap.Simple, onSet func(key, value string)) (configmap.Mapper, error) {
+	ri, err := fs.Find(backendType)
+	if err != nil {
+		return nil, err
+	}
+	m := configmap.New()
+	m.AddGetter(values, configmap.PriorityNormal)
+	m.AddGetter(defaultsGetter{ri.Options}, configmap.PriorityDefault)
+	m.AddSetter(setterFunc(func(key, value string) {
+		values.Set(key, value)
+		if onSet != nil {
+			onSet(key, value)
+		}
+	}))
+	return m, nil
+}
+
+type defaultsGetter struct{ opts fs.Options }
+
+func (d defaultsGetter) Get(key string) (string, bool) {
+	o := d.opts.Get(key)
+	if o == nil {
+		return "", false
+	}
+	return o.String(), true
+}
+
+type setterFunc func(key, value string)
+
+func (f setterFunc) Set(key, value string) { f(key, value) }
+
+func (b *Backend) newFs(ctx context.Context, name, root string) (fs.Fs, error) {
+	return b.newFsIn(ctx, name, root, "")
+}
+
+func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) (fs.Fs, error) {
+	if b.IsLocal() {
+		dir := filepath.Join(b.LocalDir, filepath.FromSlash(root))
+		if err := os.MkdirAll(dir, 0o700); err != nil {
+			return nil, err
+		}
+		m, err := withDefaults("local", configmap.Simple{}, nil)
+		if err != nil {
+			return nil, err
+		}
+		return local.NewFs(ctx, name, dir, m)
+	}
+	if b.ClientID == "" || b.TokenJSON == "" {
+		return nil, errors.New("not signed in to Google")
+	}
+	values := configmap.Simple{
+		"client_id":     b.ClientID,
+		"client_secret": b.ClientSecret,
+		"scope":         "drive.file",
+		"token":         b.TokenJSON,
+		// Deleted files go to Drive's trash, which is what Recently
+		// Deleted shows and restores from.
+		"use_trash": "true",
+		// Keep the encrypted blobs away from Google Docs conversion.
+		"skip_gdocs": "true",
+	}
+	if rootFolderID != "" {
+		values["root_folder_id"] = rootFolderID
+	}
+	m, err := withDefaults("drive", values, func(key, value string) {
+		if key == "token" && b.OnToken != nil {
+			b.OnToken(value)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return drive.NewFs(ctx, name, root, m)
+}
+
+// AppData opens Sealdrive's hidden app folder in Drive (Drive's
+// "appDataFolder", which only this app can see and which does not show in
+// the user's file list). It holds vault.json.
+func (b *Backend) AppData(ctx context.Context) (fs.Fs, error) {
+	if b.IsLocal() {
+		return b.newFs(ctx, baseName, ".appdata")
+	}
+	return b.newFsIn(ctx, baseName, "", "appDataFolder")
+}
+
+// ReadVault reads vault.json. It returns (nil, nil) when there is none yet.
+func ReadVault(ctx context.Context, base fs.Fs) (*vault.File, error) {
+	o, err := base.NewObject(ctx, vault.FileName)
+	if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorDirNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rc, err := o.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, 1<<20))
+	if err != nil {
+		return nil, err
+	}
+	return vault.Unmarshal(b)
+}
+
+// WriteVault writes vault.json, replacing any old one.
+func WriteVault(ctx context.Context, base fs.Fs, v *vault.File) error {
+	b, err := v.Marshal()
+	if err != nil {
+		return err
+	}
+	src := object.NewStaticObjectInfo(vault.FileName, time.Now(), int64(len(b)), true, nil, base)
+	if o, err := base.NewObject(ctx, vault.FileName); err == nil {
+		return o.Update(ctx, bytes.NewReader(b), src)
+	}
+	_, err = base.Put(ctx, bytes.NewReader(b), src)
+	return err
+}
+
+// Options tune the file layer.
+type Options struct {
+	CacheDir     string        // where decrypted cached data is kept
+	CacheMaxSize fs.SizeSuffix // 0 = no limit
+	CacheMaxAge  time.Duration // how long unused cached files stay
+	WriteBack    time.Duration // wait after a file closes before uploading
+	ReadOnly     bool
+}
+
+// Stack is an opened, decrypted view of the drive.
+type Stack struct {
+	Crypt     fs.Fs
+	Cipher    *crypt.Cipher
+	Gate      *gate.Fs
+	VFS       *vfs.VFS
+	cacheRoot string
+}
+
+// Open builds the stack for a master key.
+func Open(ctx context.Context, b *Backend, master vault.MasterKey, ctl *gate.Controller, opt Options) (*Stack, error) {
+	if opt.CacheDir != "" {
+		if err := os.MkdirAll(opt.CacheDir, 0o700); err != nil {
+			return nil, err
+		}
+		if err := config.SetCacheDir(opt.CacheDir); err != nil {
+			return nil, err
+		}
+	}
+	dataRoot := b.top() + "/" + DataFolder
+	data, err := b.newFs(ctx, dataName, dataRoot)
+	if err != nil {
+		return nil, fmt.Errorf("open drive: %w", err)
+	}
+	g := gate.Wrap(ctx, data, ctl)
+	remote := dataName + ":" + dataRoot
+	if b.IsLocal() {
+		remote = dataName + ":" + filepath.ToSlash(filepath.Join(b.LocalDir, filepath.FromSlash(dataRoot)))
+	}
+	// Register the gated backend so crypt finds it by name instead of
+	// looking for an rclone config file.
+	cache.Put(remote, g)
+	cache.Pin(g)
+
+	pass, salt := master.CryptSecrets()
+	cvals := configmap.Simple{
+		"remote":                    remote,
+		"password":                  obscure.MustObscure(pass),
+		"password2":                 obscure.MustObscure(salt),
+		"filename_encryption":       "standard",
+		"directory_name_encryption": "true",
+		"filename_encoding":         "base32",
+	}
+	cm, err := withDefaults("crypt", cvals, nil)
+	if err != nil {
+		return nil, err
+	}
+	cf, err := crypt.NewFs(ctx, cryptName, "", cm)
+	if err != nil {
+		return nil, fmt.Errorf("open encryption layer: %w", err)
+	}
+	cipher, err := crypt.NewCipher(cm)
+	if err != nil {
+		return nil, err
+	}
+
+	vopt := vfscommon.Opt // global defaults
+	vopt.CacheMode = vfscommon.CacheModeFull
+	vopt.CacheMaxSize = opt.CacheMaxSize
+	if opt.CacheMaxSize == 0 {
+		vopt.CacheMaxSize = -1
+	}
+	vopt.CacheMaxAge = fs.Duration(opt.CacheMaxAge)
+	if opt.CacheMaxAge == 0 {
+		vopt.CacheMaxAge = fs.Duration(30 * 24 * time.Hour)
+	}
+	vopt.WriteBack = fs.Duration(opt.WriteBack)
+	if opt.WriteBack == 0 {
+		vopt.WriteBack = fs.Duration(5 * time.Second)
+	}
+	vopt.ReadOnly = opt.ReadOnly
+	vopt.DirCacheTime = fs.Duration(time.Minute)
+	vopt.PollInterval = fs.Duration(30 * time.Second)
+	vopt.CachePollInterval = fs.Duration(30 * time.Second)
+	vopt.ReadAhead = 8 * fs.Mebi
+	vopt.UID = uint32(os.Getuid())
+	vopt.GID = uint32(os.Getgid())
+	vopt.Umask = 0o077
+	vopt.DirPerms = 0o777
+	vopt.FilePerms = 0o666
+	vopt.Init(ctx)
+	v := vfs.New(ctx, cf, &vopt)
+
+	root := filepath.Join(config.GetCacheDir(), "vfs", filepath.FromSlash(encoder.OS.FromStandardPath(cryptName)))
+	return &Stack{Crypt: cf, Cipher: cipher, Gate: g, VFS: v, cacheRoot: root}, nil
+}
+
+// CachedBytes reports how many bytes of a file (path inside the drive)
+// are stored on this Mac right now. It reads the sparse cache file's
+// allocated blocks, so a file that is only in the cloud reports 0.
+func (s *Stack) CachedBytes(name string) uint64 {
+	p := filepath.Join(s.cacheRoot, filepath.FromSlash(encoder.OS.FromStandardPath(strings.TrimPrefix(name, "/"))))
+	return allocated(p)
+}
+
+// CacheRoot is where decrypted cached data lives.
+func (s *Stack) CacheRoot() string { return s.cacheRoot }
+
+// DecryptPath turns a backend (encrypted) path into the name people see.
+func (s *Stack) DecryptPath(remote string) string {
+	if p, err := s.Cipher.DecryptFileName(remote); err == nil {
+		return p
+	}
+	return remote
+}
+
+// Close flushes pending uploads (waiting up to timeout) and shuts down.
+func (s *Stack) Close(timeout time.Duration) {
+	deadline := time.Now().Add(timeout)
+	for time.Now().Before(deadline) {
+		if n := pendingUploads(s.VFS); n == 0 {
+			break
+		}
+		time.Sleep(200 * time.Millisecond)
+	}
+	s.VFS.Shutdown()
+	s.VFS.CleanUp()
+}
+
+func pendingUploads(v *vfs.VFS) int {
+	st := v.Stats()
+	dc, ok := st["diskCache"].(map[string]any)
+	if !ok {
+		if p, ok2 := st["diskCache"].(interface{ GetInt64(string) (int64, error) }); ok2 {
+			a, _ := p.GetInt64("uploadsInProgress")
+			b, _ := p.GetInt64("uploadsQueued")
+			return int(a + b)
+		}
+		return 0
+	}
+	var n int
+	for _, k := range []string{"uploadsInProgress", "uploadsQueued"} {
+		switch x := dc[k].(type) {
+		case int:
+			n += x
+		case int64:
+			n += int(x)
+		}
+	}
+	return n
+}
+
+// PendingUploads is the number of files waiting to upload or uploading.
+func (s *Stack) PendingUploads() int { return pendingUploads(s.VFS) }
+
+// ensure operations is linked (used by callers through this package).
+var _ = operations.Copy

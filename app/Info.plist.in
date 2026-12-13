@@ -1,0 +1,39 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
+<plist version="1.0">
+<dict>
+	<key>CFBundleName</key>
+	<string>Sealdrive</string>
+	<key>CFBundleDisplayName</key>
+	<string>Sealdrive</string>
+	<key>CFBundleIdentifier</key>
+	<string>io.github.0xs4n4tg.sealdrive</string>
+	<key>CFBundleExecutable</key>
+	<string>Sealdrive</string>
+	<key>CFBundlePackageType</key>
+	<string>APPL</string>
+	<key>CFBundleShortVersionString</key>
+	<string>@VERSION@</string>
+	<key>CFBundleVersion</key>
+	<string>@BUILD@</string>
+	<key>CFBundleIconFile</key>
+	<string>AppIcon</string>
+	<key>LSMinimumSystemVersion</key>
+	<string>13.0</string>
+	<key>LSUIElement</key>
+	<true/>
+	<key>LSApplicationCategoryType</key>
+	<string>public.app-category.utilities</string>
+	<key>NSHumanReadableCopyright</key>
+	<string>Copyright © 2026 Sanat (0xS4N4TG). Licensed under GPL-3.0.</string>
+	<key>NSAppTransportSecurity</key>
+	<dict>
+		<key>NSAllowsLocalNetworking</key>
+		<true/>
+	</dict>
+	<key>SealdriveGoogleClientID</key>
+	<string>@CLIENT_ID@</string>
+	<key>SealdriveGoogleClientSecret</key>
+	<string>@CLIENT_SECRET@</string>
+</dict>
+</plist>

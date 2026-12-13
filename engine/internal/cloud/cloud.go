@@ -1,0 +1,223 @@
+// Package cloud talks to the Google Drive API for the things rclone does
+// not expose: the account, the trash (Recently Deleted) and file versions.
+package cloud
+
+import (
+	"context"
+	"encoding/json"
+	"errors"
+	"fmt"
+	"io"
+	"net/http"
+	"time"
+
+	"golang.org/x/oauth2"
+	"golang.org/x/oauth2/google"
+	drive "google.golang.org/api/drive/v3"
+	"google.golang.org/api/option"
+)
+
+// Scopes Sealdrive asks for. drive.file only reaches files Sealdrive made;
+// drive.appdata is the hidden folder that holds the sealed key.
+var Scopes = []string{
+	"https://www.googleapis.com/auth/drive.file",
+	"https://www.googleapis.com/auth/drive.appdata",
+}
+
+// Account is the signed-in Google account.
+type Account struct {
+	UserID     string `json:"userId"` // Drive permission id, stable per account
+	Email      string `json:"email"`
+	Name       string `json:"name"`
+	UsageBytes int64  `json:"usageBytes"`
+	LimitBytes int64  `json:"limitBytes"` // 0 = unlimited
+}
+
+// TrashItem is a deleted file or folder.
+type TrashItem struct {
+	ID        string    `json:"id"`
+	Name      string    `json:"name"` // encrypted
+	IsFolder  bool      `json:"isFolder"`
+	Size      int64     `json:"size"` // encrypted size
+	TrashedAt time.Time `json:"trashedAt"`
+	ParentID  string    `json:"parentId"`
+}
+
+// Revision is one stored version of a file.
+type Revision struct {
+	ID       string    `json:"id"`
+	Modified time.Time `json:"modified"`
+	Size     int64     `json:"size"` // encrypted size
+	Keep     bool      `json:"keepForever"`
+}
+
+// Ops is what the engine needs from the cloud.
+type Ops interface {
+	Account(ctx context.Context) (*Account, error)
+	ListTrash(ctx context.Context) ([]TrashItem, error)
+	Restore(ctx context.Context, id string) error
+	DeleteForever(ctx context.Context, id string) error
+	Revisions(ctx context.Context, fileID string) ([]Revision, error)
+	OpenRevision(ctx context.Context, fileID, revisionID string) (io.ReadCloser, error)
+}
+
+// OAuthConfig returns the Google OAuth settings for a desktop client.
+func OAuthConfig(clientID, clientSecret, redirect string) *oauth2.Config {
+	return &oauth2.Config{
+		ClientID:     clientID,
+		ClientSecret: clientSecret,
+		Endpoint:     google.Endpoint,
+		RedirectURL:  redirect,
+		Scopes:       Scopes,
+	}
+}
+
+// Drive implements Ops with the Drive API.
+type Drive struct {
+	svc *drive.Service
+}
+
+// NewDrive makes a Drive client from a saved token.
+func NewDrive(ctx context.Context, clientID, clientSecret, tokenJSON string) (*Drive, error) {
+	var tok oauth2.Token
+	if err := json.Unmarshal([]byte(tokenJSON), &tok); err != nil {
+		return nil, fmt.Errorf("saved Google sign-in is damaged: %w", err)
+	}
+	ts := OAuthConfig(clientID, clientSecret, "").TokenSource(ctx, &tok)
+	svc, err := drive.NewService(ctx, option.WithTokenSource(ts))
+	if err != nil {
+		return nil, err
+	}
+	return &Drive{svc: svc}, nil
+}
+
+// Account returns who is signed in and their storage use.
+func (d *Drive) Account(ctx context.Context) (*Account, error) {
+	a, err := d.svc.About.Get().Fields("user(permissionId,emailAddress,displayName),storageQuota(limit,usage)").Context(ctx).Do()
+	if err != nil {
+		return nil, err
+	}
+	out := &Account{}
+	if a.User != nil {
+		out.UserID, out.Email, out.Name = a.User.PermissionId, a.User.EmailAddress, a.User.DisplayName
+	}
+	if a.StorageQuota != nil {
+		out.UsageBytes, out.LimitBytes = a.StorageQuota.Usage, a.StorageQuota.Limit
+	}
+	if out.UserID == "" {
+		return nil, errors.New("Google did not return an account id")
+	}
+	return out, nil
+}
+
+const folderMime = "application/vnd.google-apps.folder"
+
+// ListTrash lists Sealdrive's trashed items. With the drive.file scope
+// Google only shows files this app made.
+func (d *Drive) ListTrash(ctx context.Context) ([]TrashItem, error) {
+	var out []TrashItem
+	call := d.svc.Files.List().Q("trashed = true").Spaces("drive").PageSize(1000).
+		Fields("nextPageToken, files(id,name,mimeType,size,trashedTime,parents)")
+	err := call.Pages(ctx, func(l *drive.FileList) error {
+		for _, f := range l.Files {
+			it := TrashItem{ID: f.Id, Name: f.Name, IsFolder: f.MimeType == folderMime, Size: f.Size}
+			if t, err := time.Parse(time.RFC3339, f.TrashedTime); err == nil {
+				it.TrashedAt = t
+			}
+			if len(f.Parents) > 0 {
+				it.ParentID = f.Parents[0]
+			}
+			out = append(out, it)
+		}
+		return nil
+	})
+	return out, err
+}
+
+// Restore takes an item out of the trash, and any trashed folders above it
+// so it shows up again where it was.
+func (d *Drive) Restore(ctx context.Context, id string) error {
+	for i := 0; id != "" && i < 64; i++ {
+		f, err := d.svc.Files.Get(id).Fields("id,trashed,parents").Context(ctx).Do()
+		if err != nil {
+			return err
+		}
+		if f.Trashed {
+			if _, err := d.svc.Files.Update(id, &drive.File{Trashed: false, ForceSendFields: []string{"Trashed"}}).Context(ctx).Do(); err != nil {
+				return err
+			}
+		}
+		id = ""
+		if len(f.Parents) > 0 {
+			id = f.Parents[0]
+		}
+	}
+	return nil
+}
+
+// DeleteForever removes a trashed item for good.
+func (d *Drive) DeleteForever(ctx context.Context, id string) error {
+	return d.svc.Files.Delete(id).Context(ctx).Do()
+}
+
+// Revisions lists the stored versions of a file, oldest first.
+func (d *Drive) Revisions(ctx context.Context, fileID string) ([]Revision, error) {
+	var out []Revision
+	err := d.svc.Revisions.List(fileID).Fields("nextPageToken, revisions(id,modifiedTime,size,keepForever)").
+		Pages(ctx, func(l *drive.RevisionList) error {
+			for _, r := range l.Revisions {
+				rv := Revision{ID: r.Id, Size: r.Size, Keep: r.KeepForever}
+				if t, err := time.Parse(time.RFC3339, r.ModifiedTime); err == nil {
+					rv.Modified = t
+				}
+				out = append(out, rv)
+			}
+			return nil
+		})
+	return out, err
+}
+
+// OpenRevision downloads one version's (encrypted) bytes.
+func (d *Drive) OpenRevision(ctx context.Context, fileID, revisionID string) (io.ReadCloser, error) {
+	resp, err := d.svc.Revisions.Get(fileID, revisionID).Context(ctx).Download()
+	if err != nil {
+		return nil, err
+	}
+	if resp.StatusCode != http.StatusOK {
+		resp.Body.Close()
+		return nil, fmt.Errorf("download version: %s", resp.Status)
+	}
+	return resp.Body, nil
+}
+
+// Local is a stand-in for development without Google. It has no trash
+// and no versions.
+type Local struct{ UserID string }
+
+// Account returns a fixed local account.
+func (l Local) Account(context.Context) (*Account, error) {
+	id := l.UserID
+	if id == "" {
+		id = "local-user"
+	}
+	return &Account{UserID: id, Email: "local@example.invalid", Name: "Local test"}, nil
+}
+
+// ListTrash returns nothing.
+func (Local) ListTrash(context.Context) ([]TrashItem, error) { return nil, nil }
+
+// Restore is not supported locally.
+func (Local) Restore(context.Context, string) error { return errors.New("not available without Google Drive") }
+
+// DeleteForever is not supported locally.
+func (Local) DeleteForever(context.Context, string) error {
+	return errors.New("not available without Google Drive")
+}
+
+// Revisions returns nothing.
+func (Local) Revisions(context.Context, string) ([]Revision, error) { return nil, nil }
+
+// OpenRevision is not supported locally.
+func (Local) OpenRevision(context.Context, string, string) (io.ReadCloser, error) {
+	return nil, errors.New("not available without Google Drive")
+}
