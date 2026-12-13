@@ -114,12 +114,25 @@ private struct WelcomeStep: View {
     }
 }
 
+/// The engine's verdict on a password (zxcvbn, run in the engine so the
+/// app and the engine always agree).
+struct PasswordStrength: Decodable, Equatable {
+    var score: Int
+    var log10: Double
+    var ok: Bool
+    var warning: String?
+}
+
 struct PasswordFields: View {
+    @EnvironmentObject var model: AppModel
     @Binding var password: String
     @Binding var confirm: String
+    /// True once the engine says the password is hard enough to guess and
+    /// both fields match.
+    @Binding var ready: Bool
+    @State private var strength: PasswordStrength?
+    @State private var checking = false
     static let minLength = 12
-
-    static func isValid(_ p: String, _ c: String) -> Bool { p.count >= minLength && p == c }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
@@ -127,38 +140,56 @@ struct PasswordFields: View {
                 .textFieldStyle(.roundedBorder)
             SecureField("Type it again", text: $confirm)
                 .textFieldStyle(.roundedBorder)
-            HStack(spacing: 6) {
-                strengthBar
+            HStack(alignment: .top, spacing: 6) {
+                strengthBar.padding(.top, 5)
                 Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+        .task(id: password) { await check() }
+        .onChange(of: confirm) { _ in updateReady() }
+    }
+
+    private func check() async {
+        let p = password
+        strength = nil
+        updateReady()
+        guard p.count >= Self.minLength else { return }
+        checking = true
+        defer { checking = false }
+        try? await Task.sleep(nanoseconds: 250_000_000) // wait for typing to pause
+        guard !Task.isCancelled else { return }
+        let s: PasswordStrength? = try? await model.engine.post("/password/strength", ["password": p])
+        guard !Task.isCancelled, p == password else { return }
+        strength = s
+        updateReady()
+    }
+
+    private func updateReady() {
+        ready = password.count >= Self.minLength && password == confirm && (strength?.ok ?? false)
     }
 
     private var score: Int {
-        var s = 0
-        if password.count >= Self.minLength { s += 1 }
-        if password.count >= 14 { s += 1 }
-        let kinds = [password.contains(where: \.isLowercase), password.contains(where: \.isUppercase),
-                     password.contains(where: \.isNumber), password.contains(where: { !$0.isLetter && !$0.isNumber })]
-        if kinds.filter({ $0 }).count >= 3 { s += 1 }
-        if password.count >= 20 { s += 1 }
-        return s
+        guard password.count >= Self.minLength, let s = strength else { return 0 }
+        return max(1, s.score)
     }
 
     private var strengthBar: some View {
         HStack(spacing: 3) {
             ForEach(0..<4) { i in
-                Capsule().fill(i < score ? (score >= 3 ? Theme.accent : Theme.warn) : Color.secondary.opacity(0.2))
+                Capsule().fill(i < score ? (strength?.ok == true ? Theme.accent : Theme.warn) : Color.secondary.opacity(0.2))
                     .frame(width: 22, height: 4)
             }
         }
     }
 
     private var hint: String {
-        if password.isEmpty { return "A long phrase is best." }
+        if password.isEmpty { return "A few unrelated words make a good password." }
         if password.count < Self.minLength { return "Too short." }
+        guard let s = strength else { return checking ? "Checking…" : "Couldn't check this password." }
+        if !s.ok { return s.warning ?? "Too easy to guess. Add another word or two." }
         if !confirm.isEmpty && confirm != password { return "The two don't match." }
-        return score >= 3 ? "Strong." : "OK. Longer is safer."
+        return s.score >= 4 && s.log10 >= 14 ? "Very strong." : "Strong."
     }
 }
 
@@ -166,6 +197,7 @@ private struct CreatePasswordStep: View {
     @EnvironmentObject var model: AppModel
     @State private var password = ""
     @State private var confirm = ""
+    @State private var ready = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -173,7 +205,7 @@ private struct CreatePasswordStep: View {
             Text("Choose a Sealdrive password").font(.system(size: 20, weight: .semibold))
             Text("You type it once on each new Mac to unlock your files. It locks your key before the key is stored in a hidden folder of your Google Drive, so Google can't read it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            PasswordFields(password: $password, confirm: $confirm)
+            PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             Callout(systemImage: "exclamationmark.shield.fill", title: "Pick one you don't use anywhere else",
                     text: "Anyone with this password and access to your Google account could open your files. Turn on FileVault too: files you open are kept on this Mac unencrypted.")
             ErrorLine(text: model.message)
@@ -183,7 +215,7 @@ private struct CreatePasswordStep: View {
                 Button("Continue") { Task { await model.createVault(password: password) } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.working || !PasswordFields.isValid(password, confirm))
+                    .disabled(model.working || !ready)
             }
         }
     }
@@ -294,6 +326,7 @@ private struct RecoverStep: View {
     @State private var key = ""
     @State private var password = ""
     @State private var confirm = ""
+    @State private var ready = false
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
@@ -304,7 +337,7 @@ private struct RecoverStep: View {
             TextField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $key)
                 .textFieldStyle(.roundedBorder)
                 .font(.system(size: 14, design: .monospaced))
-            PasswordFields(password: $password, confirm: $confirm)
+            PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             ErrorLine(text: model.message)
             HStack {
                 Button("Back") { model.message = nil; model.phase = .unlock }.buttonStyle(.link)
@@ -313,7 +346,7 @@ private struct RecoverStep: View {
                 Button("Unlock") { Task { await model.recover(recoveryKey: key, newPassword: password) } }
                     .buttonStyle(.borderedProminent)
                     .keyboardShortcut(.defaultAction)
-                    .disabled(model.working || key.count < 32 || !PasswordFields.isValid(password, confirm))
+                    .disabled(model.working || key.count < 32 || !ready)
             }
         }
     }

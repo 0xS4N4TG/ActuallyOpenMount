@@ -32,10 +32,11 @@ struct DriveTab: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 18) {
                 driveCard
+                if model.integrityAlarm { IntegrityWarning() }
                 if model.status.isUploading { UploadPanel() }
                 DropZone()
                 storageCard
-                ErrorLine(text: model.message ?? model.status.lastError)
+                ErrorLine(text: model.messageKind == "tampered" ? nil : (model.message ?? model.status.lastError))
             }
             .padding(22)
         }
@@ -97,6 +98,71 @@ struct DriveTab: View {
         }
         .padding(14)
         .background(RoundedRectangle(cornerRadius: 12).fill(Color.secondary.opacity(0.06)))
+    }
+}
+
+// MARK: - Integrity warning
+
+/// Shown when files in Google Drive don't match Sealdrive's signed list:
+/// swapped for another file, rolled back to an older version, deleted, or
+/// added from outside. Sealdrive refuses to open those files.
+struct IntegrityWarning: View {
+    @EnvironmentObject var model: AppModel
+    @State private var confirming = false
+
+    private var problems: [IntegrityProblem] { model.status.integrity?.problemList ?? [] }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Label("Some files in Google Drive were changed outside Sealdrive",
+                  systemImage: "exclamationmark.shield.fill")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(Theme.warn)
+            Text(model.messageKind == "tampered"
+                 ? "Sealdrive's signed list of your files was changed or replaced with an older one, so the drive stays ejected. This can mean someone with access to your Google account tampered with it."
+                 : "Sealdrive won't open these files, because they don't match what this Mac last saved. Someone may have swapped them or put back an older version.")
+                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            if !problems.isEmpty {
+                VStack(alignment: .leading, spacing: 3) {
+                    ForEach(problems.prefix(8), id: \.self) { p in
+                        HStack(spacing: 6) {
+                            Text(p.name).font(.system(size: 12, design: .monospaced)).lineLimit(1).truncationMode(.middle)
+                            Spacer()
+                            Text(label(p.kind)).font(.system(size: 11)).foregroundStyle(.secondary)
+                        }
+                    }
+                    if problems.count > 8 {
+                        Text("and \(problems.count - 8) more").font(.system(size: 11)).foregroundStyle(.secondary)
+                    }
+                }
+            }
+            HStack {
+                Text("If you changed these yourself, for example by restoring an old version in Google Drive, you can keep them.")
+                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Spacer()
+                Button("Trust Current Files…") { confirming = true }.disabled(model.working)
+            }
+        }
+        .padding(14)
+        .background(RoundedRectangle(cornerRadius: 12).fill(Theme.warn.opacity(0.08)))
+        .overlay(RoundedRectangle(cornerRadius: 12).strokeBorder(Theme.warn.opacity(0.35)))
+        .confirmationDialog("Trust the files in Google Drive as they are now?", isPresented: $confirming) {
+            Button("Trust Current Files", role: .destructive) { Task { await model.trustCurrentFiles() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Sealdrive will eject the drive, sign a new list from what is in Google Drive now, and connect again. Only do this if you know why the files changed.")
+        }
+    }
+
+    private func label(_ kind: String) -> String {
+        switch kind {
+        case "changed": return "changed"
+        case "missing": return "missing"
+        case "unknown": return "added outside Sealdrive"
+        default: return kind
+        }
     }
 }
 

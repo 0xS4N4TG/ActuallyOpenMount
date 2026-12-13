@@ -108,7 +108,11 @@ local folder in place of Google Drive:
 - zero bytes cached before a read, a 4 KiB read in the middle of a file
   fetches only part of it, full reads match;
 - upload pause holds uploads until resume;
-- the control API end to end: list, search, offline pins, delete, eject.
+- the control API end to end: list, search, offline pins, delete, eject;
+- swapped, rolled-back and deleted files are refused, a forged or older
+  signed list stops the connect, two "Macs" writing at once, crash recovery;
+- password scoring (zxcvbn) and the Argon2id cost measurement;
+- the NFS peer check, against a real connection held by another process.
 
 **Not tested yet** (needs a Mac and a real Google account):
 
@@ -116,7 +120,10 @@ local folder in place of Google Drive:
 - real Google sign-in and Drive uploads, the Drive bin and versions;
 - the Finder mount on macOS: mounting into `~/Sealdrive` as a normal user,
   how Finder shows it in the sidebar, Get Info showing "Zero bytes on disk";
-- Open at login for an ad-hoc signed app.
+- Open at login for an ad-hoc signed app;
+- on macOS, that `lsof` finds no program behind the kernel's NFS connection
+  (if the mount is refused, set `SEALDRIVE_NFS_NO_PEER_CHECK=1` for the
+  engine and report it).
 
 ## Files already in your Google Drive
 
@@ -144,9 +151,13 @@ restricted scope with a much stricter Google review, so Sealdrive doesn't do it.
 - **Opened files are cached unencrypted** under `~/Library/Caches/Sealdrive`.
   They're kept out of backups and deleted on sign-out. Use FileVault.
 - **Other programs on your Mac can reach the drive while it's connected.**
-  The Finder link is a local NFS server; Sealdrive only accepts the Mac's own
-  NFS client (reserved ports), but a program that tries hard can get past
+  The Finder link is a local NFS server. Sealdrive only accepts the Mac's own
+  NFS client (a reserved port, and no program of yours holding the
+  connection), but a program run by another account or an admin can get past
   that. See [docs/security.md](docs/security.md).
+- **Files changed in Google Drive behind your back are refused.** A signed
+  list of your files catches swapped and rolled-back files; a drive made
+  before this feature is trusted the first time it connects.
 - **Every Mac needs the same Google client.** A build made with another
   Google Cloud project can't see your key or files.
 - Google Docs, Sheets and Slides are skipped; Sealdrive only stores its own

@@ -10,6 +10,8 @@ travel with the app.
 | [golang.org/x/crypto](https://pkg.go.dev/golang.org/x/crypto) | Argon2id, HKDF | BSD 3-Clause |
 | [golang.org/x/oauth2](https://pkg.go.dev/golang.org/x/oauth2) | Google sign-in | BSD 3-Clause |
 | [google.golang.org/api](https://pkg.go.dev/google.golang.org/api) | Drive API (trash, versions, account) | BSD 3-Clause |
+| [trustelem/zxcvbn](https://github.com/trustelem/zxcvbn) v1.0.1 | Password strength scoring (a Go port of Dropbox's zxcvbn) | MIT |
+| [dlclark/regexp2](https://github.com/dlclark/regexp2) v1.12.0 | Pattern matching used by zxcvbn | MIT |
 
 rclone pulls in more Go modules. To list every module and its licence, run
 `go list -m all` in `engine/`, or use a tool such as

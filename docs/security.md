@@ -7,13 +7,17 @@ This page explains the design and, just as important, its limits.
 | Key | What it is | Where it lives |
 |---|---|---|
 | **Master key** | 32 random bytes made on your first Mac. Every file key comes from it. | This Mac's login keychain. Never sent anywhere in readable form. |
-| **Password** | Chosen by you, at least 12 characters; well-known passwords and simple patterns are refused. | Only in your head. |
+| **Password** | Chosen by you, at least 12 characters, and scored with [zxcvbn](https://github.com/trustelem/zxcvbn): it must need an estimated 10¹⁰ guesses or more (zxcvbn score 4). Your Google name and email, and words like "sealdrive", "google" and "drive", count as known to an attacker. | Only in your head. |
 | **Recovery key** | 20 random bytes shown as 32 characters in 8 groups of 4 (Crockford base32: no I, L, O or U; `O`→`0`, `I`/`L`→`1` accepted). | Wherever you saved it. Shown once. |
 
 `vault.json` sits in Google Drive's hidden app folder and holds:
 
-- the master key locked with your **password**: Argon2id (3 passes, 256 MiB,
-  4 lanes, random 16-byte salt), then AES-256-GCM. The vault ID and the
+- the master key locked with your **password**: Argon2id (random 16-byte
+  salt, 4 lanes), then AES-256-GCM. The cost is measured on the Mac where you
+  set the password: it uses 512 MiB if one pass there takes a quarter of a
+  second or less (otherwise 256 MiB), then adds passes until unlocking takes
+  about a second, between 3 and 8 passes. It never goes below 3 passes at
+  256 MiB. The vault ID and the
   memory setting are bound into the GCM additional data; changing any other
   setting changes the derived key, so the lock simply fails to open. Settings
   read from Drive are capped (at most 10 passes, 2 GiB, 16 lanes) so a
@@ -68,7 +72,43 @@ Google **can** see:
 
 Anyone who controls your Google account can delete or corrupt your encrypted
 files, but can't read them. A changed block inside a file fails its check and
-won't open. See weak spot 6 for what isn't detected.
+won't open.
+
+## Swapped, rolled-back and deleted files
+
+rclone crypt checks each 64 KiB block, but on its own doesn't tie a file's
+contents to its name or version. So Sealdrive keeps a **signed list of your
+files** (the manifest) in Google Drive's hidden app folder:
+
+- Every encrypted file starts with a 24-byte random nonce, and every block
+  of the file is bound to it. The manifest records each file's nonce and
+  size under its encrypted path. When a file is opened, Sealdrive checks the
+  nonce before handing over any data. A file swapped with another, or put
+  back to an older version, has a different nonce and is refused.
+- The manifest is split into 16 parts named by their SHA-256, plus an index
+  signed with HMAC-SHA256 under a key derived from the master key. Google
+  can't make a valid index without your key.
+- Each index has a sequence number. Every Mac remembers the highest one it
+  has seen (in `~/Library/Application Support/Sealdrive/`), so an older
+  index put back in Drive is refused, and the drive stays ejected.
+- Moves, renames, deletes and restores from Recently Deleted update the
+  list. Two Macs writing at the same time merge their changes.
+- After connecting, Sealdrive compares the list with what is in Drive and
+  shows files that were changed, added or deleted outside Sealdrive in the
+  Drive tab. **Trust Current Files…** starts a new list from what is there
+  now, for when you changed the files yourself.
+
+Limits:
+
+- A drive made before this feature is trusted as it is the first time it is
+  connected (trust on first use). The same applies to a file the list
+  doesn't know yet while that first scan runs.
+- A Mac that has never connected has no "highest number" yet, so on that
+  Mac a rolled-back list isn't caught on the very first connect.
+- If two Macs save the list at the same instant, one can briefly miss the
+  other's last change; it is written again on the next save.
+- Someone who controls your Google account can still delete files. That is
+  detected and shown, but can't be undone by Sealdrive.
 
 ## The weak spots, plainly
 
@@ -84,24 +124,38 @@ won't open. See weak spot 6 for what isn't detected.
    the disk itself is encrypted.
 3. **The Finder link is a local NFS server.** While the drive is connected,
    the engine serves the decrypted files to the Mac's own NFS client on a
-   random port on 127.0.0.1. NFS has no real login, so Sealdrive accepts only
-   connections from a reserved port (below 1024), which is what macOS's NFS
-   client uses. That shuts out ordinary programs that just find the port and
-   connect. It is **not** a full barrier: since macOS 10.14 an ordinary
-   program can still deliberately bind a reserved port and connect. So
-   treat every program you run on this Mac as able to read the drive while
-   it's connected, the same as it can read your other files. Eject the drive
-   when you don't need it. The lasting fix is to move to Apple's FSKit or
-   File Provider, which needs no network listener; that's planned.
+   random port on 127.0.0.1. NFS has no real login, so Sealdrive checks
+   every connection twice:
+   - it must come from a reserved port (below 1024), as macOS's NFS client
+     does. That shuts out programs that just find the port and connect;
+   - since macOS 10.14 any program can bind a reserved port, so Sealdrive
+     also asks `lsof` which programs hold the other end. The Mac's NFS
+     client is part of the kernel and belongs to no program. If any of your
+     programs holds it, the connection is refused, except Apple's
+     `/sbin/mount_nfs` while Sealdrive itself is mounting the drive.
+
+   What remains: `lsof` without admin rights only sees your own programs,
+   so a program run by **another account** on this Mac, or by an admin, is
+   not caught by the second check. The drive's files are 0700/0600 so other
+   accounts can't read them through Finder. A program running as you can
+   already read the drive at its folder (macOS asks before an app reads a
+   network volume), so the check stops it from going around that prompt.
+   If `lsof` can't run, only the reserved-port check applies, and the
+   engine log says so. Eject the drive when you don't need it.
+
+   Apple's FSKit and File Provider avoid the network listener entirely, but
+   both need entitlements that only a paid Apple Developer account can sign:
+   FSKit needs `com.apple.developer.fskit.fsmodule`, which a free account's
+   profile can't carry, and a File Provider extension needs an App Group,
+   which macOS 15 ties to a Team ID that ad-hoc signed apps don't have.
+   So an unsigned build stays on NFS.
 4. **This Mac's keychain holds the master key.** Anyone who can use your
    unlocked Mac account can open the drive. Lock your Mac.
 5. **Unsigned builds.** The app isn't notarized by Apple. Build it yourself
    from source if you want to be sure what you run.
-6. **Swapped or rolled-back files aren't detected.** rclone crypt checks
-   each 64 KiB block, but doesn't tie a file's contents to its name, folder
-   or version. Someone who controls your Google account could swap two
-   files' contents, put back an older version, or delete files, and
-   Sealdrive wouldn't notice. A signed list of files is a possible later fix.
+6. **Swaps and rollbacks are caught, with limits.** See "Swapped,
+   rolled-back and deleted files" above for the first-connect cases it
+   can't cover.
 7. **Secrets in memory.** The master key, password and Google token pass
    through the engine as ordinary Go strings and JSON, which Go can't
    reliably wipe. Anything that can read the engine's memory can read them.

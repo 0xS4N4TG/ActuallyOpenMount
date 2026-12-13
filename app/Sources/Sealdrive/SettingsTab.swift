@@ -162,6 +162,7 @@ struct ChangePasswordSheet: View {
     @Environment(\.dismiss) private var dismiss
     @State private var password = ""
     @State private var confirm = ""
+    @State private var ready = false
     @State private var busy = false
     @State private var error: String?
 
@@ -170,7 +171,7 @@ struct ChangePasswordSheet: View {
             Text("Change your Sealdrive password").font(.system(size: 15, weight: .semibold))
             Text("Your other Macs keep working. Use the new password the next time you set up a Mac.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
-            PasswordFields(password: $password, confirm: $confirm)
+            PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             ErrorLine(text: error)
             HStack {
                 Spacer()
@@ -185,7 +186,7 @@ struct ChangePasswordSheet: View {
                     }
                 }
                 .keyboardShortcut(.defaultAction)
-                .disabled(busy || !PasswordFields.isValid(password, confirm))
+                .disabled(busy || !ready)
             }
         }
         .padding(22)

@@ -28,8 +28,9 @@ import (
 // Mac's NFS client (in the kernel) connects from a reserved port (below
 // 1024) on the loopback address, because Sealdrive mounts with "resvport".
 // An ordinary program connects from a high port, so this shuts out casual
-// local access to the decrypted files. It is not a complete barrier: see
-// docs/security.md.
+// local access to the decrypted files. It is not a complete barrier by
+// itself; allowConn adds a check on which program holds the connection
+// (see peer.go and docs/security.md).
 func AllowPeer(addr net.Addr) bool {
 	t, ok := addr.(*net.TCPAddr)
 	if !ok || t == nil {
@@ -47,7 +48,7 @@ func init() {
 		if AllowAnyPort {
 			return true
 		}
-		return AllowPeer(c.RemoteAddr())
+		return allowConn(c)
 	}
 }
 
@@ -146,6 +147,8 @@ func (m *Mount) MountAt(point string) error {
 		return err
 	}
 	args := append(m.options(), "localhost:/", point)
+	mounting.Store(true)
+	defer mounting.Store(false)
 	out, err := exec.Command("mount", append([]string{"-t", "nfs"}, args...)...).CombinedOutput()
 	if err != nil {
 		return fmt.Errorf("mount failed: %s: %w", bytes.TrimSpace(out), err)

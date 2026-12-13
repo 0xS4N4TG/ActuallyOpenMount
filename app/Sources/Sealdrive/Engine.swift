@@ -18,6 +18,20 @@ struct UploadView: Codable, Equatable {
     var since: String
 }
 
+/// A file in Drive that doesn't match Sealdrive's signed list of your files.
+struct IntegrityProblem: Codable, Equatable, Hashable {
+    var name: String
+    var kind: String // changed, unknown or missing
+}
+
+struct IntegrityView: Codable, Equatable {
+    var checking: Bool
+    var problems: [IntegrityProblem]?
+    var error: String?
+
+    var problemList: [IntegrityProblem] { problems ?? [] }
+}
+
 struct EngineStatus: Codable, Equatable {
     var signedIn: Bool
     var account: Account?
@@ -34,6 +48,7 @@ struct EngineStatus: Codable, Equatable {
     var onMacBytes: Int64
     var tokenGen: Int
     var lastError: String?
+    var integrity: IntegrityView?
 
     static let empty = EngineStatus(signedIn: false, account: nil, hasVault: false, vaultId: nil, connected: false,
                                     mounted: false, mountPoint: nil, paused: false, uploads: [], pendingUploads: 0,

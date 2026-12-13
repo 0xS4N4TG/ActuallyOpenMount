@@ -65,6 +65,8 @@ final class AppModel: ObservableObject {
     @Published var uploadRate: Double = 0
     @Published var working = false
     @Published var message: String?
+    /// The engine's error kind for `message`, such as "tampered".
+    @Published var messageKind: String?
     @Published var dropFiles: [DropFile] = []
     @Published var tab: WindowTab = .drive
 
@@ -333,6 +335,29 @@ final class AppModel: ObservableObject {
         if message == nil { message = clearError }
     }
 
+    /// True when Drive holds files that don't match Sealdrive's signed list,
+    /// or the list itself was changed outside Sealdrive.
+    var integrityAlarm: Bool {
+        messageKind == "tampered" || !(status.integrity?.problemList.isEmpty ?? true)
+    }
+
+    /// After the person chose to keep what is in Drive now: eject, start a
+    /// new signed list from the current files, and connect again.
+    func trustCurrentFiles() async {
+        if status.isUploading {
+            message = "Some files are still uploading. Wait for them to finish first."
+            return
+        }
+        guard let mk = try? currentMasterKey() else { phase = .unlock; return }
+        if status.connected { await eject() }
+        if message != nil && messageKind != "tampered" { return }
+        await run {
+            let _: Empty = try await self.engine.post("/integrity/trust", ["masterKey": mk])
+        }
+        if message != nil { return }
+        await connect(masterKey: mk)
+    }
+
     func reconnect() async {
         if status.connected { await eject() }
         await connect()
@@ -526,9 +551,11 @@ final class AppModel: ObservableObject {
     func run(_ action: @MainActor @escaping () async throws -> Void) async {
         working = true
         message = nil
+        messageKind = nil
         defer { working = false }
         do { try await action() } catch {
             message = (error as? EngineError)?.message ?? error.localizedDescription
+            messageKind = (error as? EngineError)?.kind
         }
     }
 
