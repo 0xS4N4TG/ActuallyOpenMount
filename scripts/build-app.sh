@@ -4,6 +4,12 @@
 #   scripts/build-app.sh            universal build (Apple silicon + Intel)
 #   NATIVE=1 scripts/build-app.sh   this Mac's architecture only (faster)
 #   VERSION=0.2.0 scripts/build-app.sh
+#   SIGN_IDENTITY="Sealdrive Local" scripts/build-app.sh
+#                                   sign with one self-signed certificate so
+#                                   keychain prompts stop after a rebuild
+#
+# A universal build needs full Xcode. With only the command line tools the
+# script builds for this Mac's architecture instead.
 #
 # Needs: Xcode command line tools (swift, codesign, iconutil, hdiutil) and Go 1.26+.
 # The app is ad-hoc signed and not notarized. See docs/install.md.
@@ -41,6 +47,12 @@ done
 
 rm -rf "$OUT"
 mkdir -p "$OUT"
+
+if [[ "${NATIVE:-0}" != "1" ]] && ! xcodebuild -version >/dev/null 2>&1; then
+  echo "note: full Xcode not found, so building for this Mac only (NATIVE=1)." >&2
+  NATIVE=1
+fi
+SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
 echo "==> Building the engine (Go)"
 if [[ "${NATIVE:-0}" == "1" ]]; then
@@ -86,8 +98,8 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 echo "==> Signing (ad-hoc, not notarized)"
-codesign --force --sign - "$APP/Contents/MacOS/sealdrive-engine"
-codesign --force --sign - "$APP"
+codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/sealdrive-engine"
+codesign --force --sign "$SIGN_IDENTITY" "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "==> Making the disk image"

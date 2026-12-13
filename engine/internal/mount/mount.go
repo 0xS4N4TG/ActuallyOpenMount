@@ -14,6 +14,7 @@ import (
 	"net"
 	"os"
 	"os/exec"
+	"path/filepath"
 	"runtime"
 	"strings"
 	"sync"
@@ -22,6 +23,60 @@ import (
 	"github.com/rclone/rclone/vfs"
 	gonfs "github.com/willscott/go-nfs"
 )
+
+// AllowPeer decides whether a connection to the NFS server may go on. The
+// Mac's NFS client (in the kernel) connects from a reserved port (below
+// 1024) on the loopback address, because Sealdrive mounts with "resvport".
+// An ordinary program connects from a high port, so this shuts out casual
+// local access to the decrypted files. It is not a complete barrier: see
+// docs/security.md.
+func AllowPeer(addr net.Addr) bool {
+	t, ok := addr.(*net.TCPAddr)
+	if !ok || t == nil {
+		return false
+	}
+	return t.IP.IsLoopback() && t.Port > 0 && t.Port < 1024
+}
+
+// AllowAnyPort turns the reserved-port check off. Only for troubleshooting:
+// set SEALDRIVE_NFS_ANY_PORT=1 in the engine's environment.
+var AllowAnyPort = os.Getenv("SEALDRIVE_NFS_ANY_PORT") == "1"
+
+func init() {
+	gonfs.AcceptFunc = func(c net.Conn) bool {
+		if AllowAnyPort {
+			return true
+		}
+		return AllowPeer(c.RemoteAddr())
+	}
+}
+
+// CheckPoint cleans and checks a mount location. It must be an absolute
+// path inside the home folder (or the default ~/Sealdrive when empty), and
+// not the home folder itself.
+func CheckPoint(point string) (string, error) {
+	home, err := os.UserHomeDir()
+	if err != nil {
+		return "", err
+	}
+	if point == "" {
+		return filepath.Join(home, "Sealdrive"), nil
+	}
+	if !filepath.IsAbs(point) {
+		return "", errors.New("the drive location must be a full path")
+	}
+	p := filepath.Clean(point)
+	rel, err := filepath.Rel(home, p)
+	if err != nil || rel == "." || rel == ".." || strings.HasPrefix(rel, ".."+string(filepath.Separator)) {
+		return "", errors.New("pick a folder inside your home folder for the drive")
+	}
+	for _, part := range strings.Split(rel, string(filepath.Separator)) {
+		if strings.HasPrefix(part, "-") {
+			return "", errors.New("folder names in the drive location can't start with -")
+		}
+	}
+	return p, nil
+}
 
 // Mount is a running NFS server and, optionally, its OS mount.
 type Mount struct {
@@ -78,6 +133,9 @@ func (m *Mount) options() []string {
 		// The NFS server has no lock manager, so keep locks on the Mac.
 		// Apps that lock files (Office, Pages, many editors) need this.
 		o = append(o, "-o", "locallocks")
+		// Connect from a reserved port; AllowPeer refuses anything else.
+		// This is macOS's default, but say it so nobody drops it.
+		o = append(o, "-o", "resvport")
 	}
 	return o
 }

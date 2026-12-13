@@ -222,8 +222,14 @@ func reply(w http.ResponseWriter, v any, err error) {
 			code, kind = http.StatusNotFound, "noVault"
 		case errors.Is(err, ErrNotConnected):
 			code, kind = http.StatusConflict, "notConnected"
+		case errors.Is(err, ErrOrphanData):
+			code, kind = http.StatusConflict, "orphanData"
+		case errors.Is(err, ErrVaultMismatch):
+			code, kind = http.StatusConflict, "vaultMismatch"
+		case errors.Is(err, ErrUploadsPending):
+			code, kind = http.StatusConflict, "uploadsPending"
 		case errors.Is(err, vault.ErrWrongPassword), errors.Is(err, vault.ErrWrongRecoveryKey),
-			errors.Is(err, vault.ErrBadRecoveryKey), errors.Is(err, vault.ErrWrongMasterKey), errors.Is(err, vault.ErrWeakPassword):
+			errors.Is(err, vault.ErrBadRecoveryKey), errors.Is(err, vault.ErrWrongMasterKey), errors.Is(err, vault.ErrWeakPassword), errors.Is(err, vault.ErrCommonPassword):
 			code, kind = http.StatusForbidden, "badKey"
 		case errors.Is(err, fs.ErrNotExist), errors.Is(err, os.ErrNotExist), errors.Is(err, rfs.ErrorObjectNotFound), errors.Is(err, rfs.ErrorDirNotFound):
 			code, kind = http.StatusNotFound, "notFound"

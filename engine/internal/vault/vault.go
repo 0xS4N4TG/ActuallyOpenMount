@@ -15,14 +15,15 @@ import (
 	"crypto/rand"
 	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/binary"
 	"encoding/base64"
+	"encoding/binary"
 	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"strings"
 	"time"
+	"unicode"
 
 	"golang.org/x/crypto/argon2"
 )
@@ -51,11 +52,55 @@ var (
 	// ErrWrongPassword means the password did not unseal the vault.
 	ErrWrongPassword = errors.New("that password doesn't match this drive")
 	// ErrWeakPassword means the password is too short to protect the key.
-	ErrWeakPassword = errors.New("use a password of at least 10 characters")
+	ErrWeakPassword = errors.New("use a password of at least 12 characters")
+	// ErrCommonPassword means the password is long enough but easy to guess.
+	ErrCommonPassword = errors.New("that password is too easy to guess; try a few unrelated words")
 )
 
-// MinPasswordLength is the shortest password Sealdrive accepts.
-const MinPasswordLength = 10
+// MinPasswordLength is the shortest password Sealdrive accepts. Anyone who
+// controls the Google account can copy vault.json and guess offline, so
+// the floor is higher than a typical sign-in password.
+const MinPasswordLength = 12
+
+// commonParts are pieces that make a password easy to guess when they are
+// most of it.
+var commonParts = []string{
+	"password", "passw0rd", "qwerty", "asdf", "zxcv", "123456", "654321",
+	"abc123", "letmein", "welcome", "admin", "iloveyou", "monkey", "dragon",
+	"sunshine", "princess", "football", "baseball", "master", "login",
+	"google", "sealdrive", "secret", "changeme", "trustno1", "default",
+}
+
+// CheckPassword reports whether a password is strong enough to seal the key.
+func CheckPassword(password string) error {
+	r := []rune(password)
+	if len(r) < MinPasswordLength {
+		return ErrWeakPassword
+	}
+	distinct := map[rune]bool{}
+	for _, c := range r {
+		distinct[c] = true
+	}
+	if len(distinct) < 6 {
+		return ErrCommonPassword
+	}
+	// Strip well-known pieces and any digits or symbols around them; what is
+	// left has to still be a reasonable length on its own.
+	rest := strings.ToLower(password)
+	for _, p := range commonParts {
+		rest = strings.ReplaceAll(rest, p, "")
+	}
+	letters := 0
+	for _, c := range rest {
+		if unicode.IsLetter(c) {
+			letters++
+		}
+	}
+	if len([]rune(rest)) < 8 || letters < 4 {
+		return ErrCommonPassword
+	}
+	return nil
+}
 
 // Argon2id settings for the password-sealed key. They are stored with the
 // sealed key so they can be raised later without breaking old vaults.
@@ -73,9 +118,25 @@ const (
 	infoPasswordAAD = "sealdrive password sealed master key v1"
 )
 
+// Upper limits for settings read from Drive, so a damaged or crafted
+// vault.json can't make unlocking hang or run the Mac out of memory.
+const (
+	maxKDFTime    = 10
+	maxKDFMemory  = 2 * 1024 * 1024 // KiB = 2 GiB
+	maxKDFThreads = 16
+)
+
+func (p KDFParams) valid() bool {
+	salt, err := base64.StdEncoding.DecodeString(p.Salt)
+	return err == nil && len(salt) >= 16 && len(salt) <= 64 &&
+		p.Time >= 1 && p.Time <= maxKDFTime &&
+		p.Memory >= 8*1024 && p.Memory <= maxKDFMemory &&
+		p.Threads >= 1 && p.Threads <= maxKDFThreads
+}
+
 func (p KDFParams) key(password string) ([]byte, error) {
 	salt, err := base64.StdEncoding.DecodeString(p.Salt)
-	if err != nil || len(salt) < 16 || p.Time == 0 || p.Memory < 8*1024 || p.Threads == 0 {
+	if err != nil || !p.valid() {
 		return nil, errors.New("vault.json has bad password settings")
 	}
 	return argon2.IDKey([]byte(password), salt, p.Time, p.Memory, p.Threads, 32), nil
@@ -216,7 +277,7 @@ type File struct {
 	VaultID         string    `json:"vaultId"`
 	UserID          string    `json:"userId"`
 	CreatedAt       time.Time `json:"createdAt"`
-	SealedMasterKey string    `json:"sealedMasterKey"` // base64, 61 bytes, opened by the recovery key
+	SealedMasterKey string    `json:"sealedMasterKey"`         // base64, 61 bytes, opened by the recovery key
 	PasswordSealed  string    `json:"passwordSealedMasterKey"` // base64, 61 bytes, opened by the password
 	PasswordKDF     KDFParams `json:"passwordKdf"`
 	KeyCheck        string    `json:"keyCheck"`
@@ -291,8 +352,8 @@ func (f *File) passwordAAD() []byte {
 }
 
 func (f *File) setPassword(master MasterKey, password string, params KDFParams) error {
-	if len([]rune(password)) < MinPasswordLength {
-		return ErrWeakPassword
+	if err := CheckPassword(password); err != nil {
+		return err
 	}
 	salt := make([]byte, 16)
 	if _, err := rand.Read(salt); err != nil {
@@ -409,6 +470,19 @@ func Unmarshal(b []byte) (*File, error) {
 	}
 	if f.Version != 1 {
 		return nil, fmt.Errorf("vault.json version %d needs a newer Sealdrive", f.Version)
+	}
+	sealedOK := func(s string) bool {
+		b, err := base64.StdEncoding.DecodeString(s)
+		return err == nil && len(b) == sealedSize
+	}
+	if !sealedOK(f.SealedMasterKey) || (f.PasswordSealed != "" && !sealedOK(f.PasswordSealed)) {
+		return nil, errors.New("vault.json is damaged: a sealed key has the wrong size")
+	}
+	if f.PasswordSealed != "" && !f.PasswordKDF.valid() {
+		return nil, errors.New("vault.json is damaged: bad password settings")
+	}
+	if f.VaultID == "" || len(f.VaultID) > 64 {
+		return nil, errors.New("vault.json is damaged: bad vault id")
 	}
 	return &f, nil
 }

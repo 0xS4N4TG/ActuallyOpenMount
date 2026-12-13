@@ -60,6 +60,9 @@ type Engine struct {
 	stack    *storage.Stack
 	mnt      *mount.Mount
 	lastErr  string
+	// trashIDs are the IDs the last Recently Deleted listing showed;
+	// restore and delete-forever only accept those.
+	trashIDs map[string]bool
 
 	pinsMu sync.Mutex
 	pins   map[string]bool
@@ -81,6 +84,16 @@ var (
 	ErrNotSignedIn  = errors.New("not signed in to Google")
 	ErrNoVault      = errors.New("this account has no Sealdrive yet")
 	ErrNotConnected = errors.New("the drive isn't connected")
+	// ErrOrphanData means Drive already holds encrypted files but this build
+	// can't see the key for them, so a new key must not be made.
+	ErrOrphanData = errors.New("this Google account already has encrypted Sealdrive files, but this build can't see their key. " +
+		"Build Sealdrive with the same Google client as your other Mac (see docs/google-setup.md), then unlock with your password or recovery key")
+	// ErrVaultMismatch means vault.json doesn't belong to the files in Drive.
+	ErrVaultMismatch = errors.New("the key in Google Drive doesn't belong to the files in your Sealdrive folder. " +
+		"Nothing was changed. If you have the key on another Mac or a recovery key, keep it safe")
+	// ErrUploadsPending means signing out now would lose files not yet
+	// uploaded.
+	ErrUploadsPending = errors.New("some files are still uploading; wait for them to finish, then sign out")
 )
 
 func (e *Engine) newBackend(token string) *storage.Backend {
@@ -176,13 +189,45 @@ func (e *Engine) Token() (string, int) {
 	return e.token, e.tokenGen
 }
 
-// SignOut disconnects and forgets the session.
+// SignOut disconnects, forgets the session and removes the decrypted
+// copies kept on this Mac (the cache and the list of offline files). It
+// refuses while files are still waiting to upload, since those only exist
+// in the cache.
 func (e *Engine) SignOut() error {
-	err := e.Eject()
+	e.mu.Lock()
+	st, vf := e.stack, e.vf
+	e.mu.Unlock()
+	if st != nil && st.PendingUploads() > 0 {
+		return ErrUploadsPending
+	}
+	left, err := e.eject(2 * time.Minute)
+	if left > 0 {
+		return ErrUploadsPending
+	}
+	if vf != nil {
+		if rmErr := e.removeLocalCopies(vf.VaultID); rmErr != nil && err == nil {
+			err = rmErr
+		}
+	}
 	e.mu.Lock()
 	e.token, e.ops, e.account, e.backend, e.vf = "", nil, nil, nil, nil
 	e.mu.Unlock()
 	return err
+}
+
+// removeLocalCopies deletes the decrypted cache and pin list for a vault.
+func (e *Engine) removeLocalCopies(vaultID string) error {
+	if vaultID == "" || strings.ContainsAny(vaultID, "/\\") || vaultID == "." || vaultID == ".." {
+		return nil
+	}
+	var errs []error
+	if e.cfg.CacheDir != "" {
+		errs = append(errs, os.RemoveAll(filepath.Join(e.cfg.CacheDir, vaultID)))
+	}
+	if err := os.Remove(e.pinsFile(vaultID)); err != nil && !errors.Is(err, os.ErrNotExist) {
+		errs = append(errs, err)
+	}
+	return errors.Join(errs...)
 }
 
 func (e *Engine) session() (*storage.Backend, cloud.Ops, *cloud.Account, error) {
@@ -228,8 +273,12 @@ func (e *Engine) loadVault(ctx context.Context) (*vault.File, error) {
 	return vf, nil
 }
 
-func (e *Engine) saveVault(ctx context.Context, vf *vault.File) error {
-	b, _, _, err := e.session()
+// saveVault writes vault.json. create refuses to replace an existing one.
+// After a change (new password or recovery key) it deletes the earlier
+// versions Drive keeps of the file, so the old password and recovery key
+// can't open an old copy.
+func (e *Engine) saveVault(ctx context.Context, vf *vault.File, create bool) error {
+	b, ops, _, err := e.session()
 	if err != nil {
 		return err
 	}
@@ -237,12 +286,46 @@ func (e *Engine) saveVault(ctx context.Context, vf *vault.File) error {
 	if err != nil {
 		return err
 	}
-	if err := storage.WriteVault(ctx, base, vf); err != nil {
+	if err := storage.WriteVault(ctx, base, vf, create); err != nil {
 		return err
 	}
 	e.mu.Lock()
 	e.vf = vf
 	e.mu.Unlock()
+	if !create {
+		if id := storage.VaultObjectID(ctx, base); id != "" {
+			if err := ops.PruneRevisions(ctx, id); err != nil {
+				return fmt.Errorf("the new key was saved, but older copies in Google Drive couldn't be removed: %w", err)
+			}
+		}
+	}
+	return nil
+}
+
+// checkMarker compares the plain marker next to the data with vault.json.
+// With no marker it writes one when write is set.
+func (e *Engine) checkMarker(ctx context.Context, vf *vault.File, write bool) error {
+	b, _, _, err := e.session()
+	if err != nil {
+		return err
+	}
+	top, err := b.Top(ctx)
+	if err != nil {
+		return err
+	}
+	m, err := storage.ReadMarker(ctx, top)
+	if err != nil {
+		return err
+	}
+	if m == nil {
+		if write {
+			return storage.WriteMarker(ctx, top, vf.VaultID)
+		}
+		return nil
+	}
+	if m.VaultID != vf.VaultID {
+		return ErrVaultMismatch
+	}
 	return nil
 }
 
@@ -273,13 +356,41 @@ func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error
 	} else if vf != nil {
 		return nil, errors.New("this account already has a Sealdrive; unlock it instead")
 	}
+	// No vault.json. Make sure that really means a new user: if the data
+	// folder or the marker is there, the key exists somewhere this build
+	// can't see (usually a different Google client), and a new key would
+	// leave those files unreadable.
+	b, _, _, err := e.session()
+	if err != nil {
+		return nil, err
+	}
+	top, err := b.Top(ctx)
+	if err != nil {
+		return nil, err
+	}
+	if has, err := storage.HasData(ctx, top); err != nil {
+		return nil, fmt.Errorf("couldn't check Google Drive for existing files: %w", err)
+	} else if has {
+		return nil, ErrOrphanData
+	}
+	if m, err := storage.ReadMarker(ctx, top); err != nil {
+		return nil, err
+	} else if m != nil {
+		return nil, ErrOrphanData
+	}
 	master, rec := vault.NewMasterKey(), vault.NewRecoveryKey()
 	vf, err := vault.New(master, rec, acct.UserID, password)
 	if err != nil {
 		return nil, err
 	}
-	if err := e.saveVault(ctx, vf); err != nil {
+	if err := e.saveVault(ctx, vf, true); err != nil {
+		if errors.Is(err, storage.ErrVaultExists) {
+			return nil, errors.New("this account already has a Sealdrive; unlock it instead")
+		}
 		return nil, fmt.Errorf("couldn't save the key to Google Drive: %w", err)
+	}
+	if err := storage.WriteMarker(ctx, top, vf.VaultID); err != nil {
+		e.setErr(fmt.Errorf("couldn't save %s: %w", storage.MarkerName, err))
 	}
 	return &Keys{MasterKey: master.String(), RecoveryKey: rec.String(), VaultID: vf.VaultID}, nil
 }
@@ -327,7 +438,7 @@ func (e *Engine) Recover(ctx context.Context, recovery, newPassword string) (*Ke
 		if err := nv.ChangePassword(m, newPassword); err != nil {
 			return nil, err
 		}
-		if err := e.saveVault(ctx, &nv); err != nil {
+		if err := e.saveVault(ctx, &nv, false); err != nil {
 			return nil, err
 		}
 	}
@@ -361,10 +472,12 @@ func (e *Engine) ChangePassword(ctx context.Context, masterKey, newPassword stri
 	if err := nv.ChangePassword(m, newPassword); err != nil {
 		return err
 	}
-	return e.saveVault(ctx, &nv)
+	return e.saveVault(ctx, &nv, false)
 }
 
-// NewRecoveryKey replaces the recovery key; the old one stops working.
+// NewRecoveryKey replaces the recovery key. The old one stops working: the
+// earlier copies of vault.json that Drive keeps are deleted too. The master
+// key itself stays the same.
 func (e *Engine) NewRecoveryKey(ctx context.Context, masterKey string) (string, error) {
 	vf, err := e.mustVault(ctx)
 	if err != nil {
@@ -379,7 +492,7 @@ func (e *Engine) NewRecoveryKey(ctx context.Context, masterKey string) (string, 
 	if err := nv.Reseal(m, rec); err != nil {
 		return "", err
 	}
-	if err := e.saveVault(ctx, &nv); err != nil {
+	if err := e.saveVault(ctx, &nv, false); err != nil {
 		return "", err
 	}
 	return rec.String(), nil
@@ -411,6 +524,9 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	if err := vf.Check(m); err != nil {
 		return err
 	}
+	if err := e.checkMarker(ctx, vf, true); err != nil {
+		return err
+	}
 	e.mu.Lock()
 	already := e.stack != nil
 	e.mu.Unlock()
@@ -435,10 +551,13 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 		return err
 	}
 	if !e.cfg.NoMount {
-		if o.MountPoint == "" {
-			home, _ := os.UserHomeDir()
-			o.MountPoint = filepath.Join(home, "Sealdrive")
+		point, err := mount.CheckPoint(o.MountPoint)
+		if err != nil {
+			_ = mnt.Close()
+			st.Close(0)
+			return badRequest{err}
 		}
+		o.MountPoint = point
 		if err := mnt.MountAt(o.MountPoint); err != nil {
 			_ = mnt.Close()
 			st.Close(0)
@@ -457,6 +576,12 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 
 // Eject unmounts and closes the drive, letting uploads finish first.
 func (e *Engine) Eject() error {
+	_, err := e.eject(2 * time.Minute)
+	return err
+}
+
+// eject returns how many uploads were still waiting when it stopped.
+func (e *Engine) eject(wait time.Duration) (int, error) {
 	e.mu.Lock()
 	st, mnt := e.stack, e.mnt
 	e.stack, e.mnt = nil, nil
@@ -469,11 +594,12 @@ func (e *Engine) Eject() error {
 	if mnt != nil {
 		err = mnt.Close()
 	}
+	left := 0
 	if st != nil {
 		e.ctl.SetPaused(false)
-		st.Close(2 * time.Minute)
+		left = st.Close(wait)
 	}
-	return err
+	return left, err
 }
 
 func (e *Engine) stackOrErr() (*storage.Stack, error) {
@@ -786,13 +912,38 @@ func (e *Engine) Trash(ctx context.Context) ([]DeletedItem, error) {
 		out = append(out, DeletedItem{ID: it.ID, Name: name, IsDir: it.IsFolder, Size: size, DeletedAt: it.TrashedAt, ExpiresAt: it.TrashedAt.Add(30 * 24 * time.Hour)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DeletedAt.After(out[j].DeletedAt) })
+	ids := make(map[string]bool, len(out))
+	for _, it := range out {
+		ids[it.ID] = true
+	}
+	e.mu.Lock()
+	e.trashIDs = ids
+	e.mu.Unlock()
 	return out, nil
+}
+
+func (e *Engine) listedInTrash(id string) error {
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if !e.trashIDs[id] {
+		return badRequest{errors.New("that item isn't in Recently Deleted; refresh the list and try again")}
+	}
+	return nil
+}
+
+func (e *Engine) setErr(err error) {
+	e.mu.Lock()
+	e.lastErr = err.Error()
+	e.mu.Unlock()
 }
 
 // RestoreDeleted puts an item back where it was.
 func (e *Engine) RestoreDeleted(ctx context.Context, id string) error {
 	_, ops, _, err := e.session()
 	if err != nil {
+		return err
+	}
+	if err := e.listedInTrash(id); err != nil {
 		return err
 	}
 	if err := ops.Restore(ctx, id); err != nil {
@@ -811,7 +962,16 @@ func (e *Engine) DeleteForever(ctx context.Context, id string) error {
 	if err != nil {
 		return err
 	}
-	return ops.DeleteForever(ctx, id)
+	if err := e.listedInTrash(id); err != nil {
+		return err
+	}
+	if err := ops.DeleteForever(ctx, id); err != nil {
+		return err
+	}
+	e.mu.Lock()
+	delete(e.trashIDs, id)
+	e.mu.Unlock()
+	return nil
 }
 
 // ---- versions -----------------------------------------------------------

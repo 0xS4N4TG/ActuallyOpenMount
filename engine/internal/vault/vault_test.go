@@ -151,3 +151,45 @@ func TestPassword(t *testing.T) {
 		t.Fatalf("tampered settings: %v", err)
 	}
 }
+
+func TestCheckPassword(t *testing.T) {
+	bad := []string{"short", "Password1234", "passwordpassword", "aaaaaaaaaaaaaaa", "qwerty123456!", "123456789012", "Sealdrive2026!"}
+	for _, p := range bad {
+		if CheckPassword(p) == nil {
+			t.Errorf("accepted weak password %q", p)
+		}
+	}
+	good := []string{"a good long password", "violet tractor cinnamon", "Kx9#mQ2!vLp7zR"}
+	for _, p := range good {
+		if err := CheckPassword(p); err != nil {
+			t.Errorf("rejected %q: %v", p, err)
+		}
+	}
+}
+
+func TestUnmarshalRejectsHostileSettings(t *testing.T) {
+	m, r := NewMasterKey(), NewRecoveryKey()
+	f, err := New(m, r, "u", "a good long password")
+	if err != nil {
+		t.Fatal(err)
+	}
+	for name, change := range map[string]func(*File){
+		"huge time":     func(f *File) { f.PasswordKDF.Time = 4_000_000_000 },
+		"huge memory":   func(f *File) { f.PasswordKDF.Memory = 4_000_000_000 },
+		"many threads":  func(f *File) { f.PasswordKDF.Threads = 255 },
+		"short sealed":  func(f *File) { f.SealedMasterKey = "AAAA" },
+		"long password": func(f *File) { f.PasswordSealed = f.PasswordSealed + "AAAA" },
+		"no vault id":   func(f *File) { f.VaultID = "" },
+	} {
+		c := *f
+		change(&c)
+		b, _ := c.Marshal()
+		if _, err := Unmarshal(b); err == nil {
+			t.Errorf("%s: accepted", name)
+		}
+	}
+	b, _ := f.Marshal()
+	if _, err := Unmarshal(b); err != nil {
+		t.Fatalf("good file rejected: %v", err)
+	}
+}

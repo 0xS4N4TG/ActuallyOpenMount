@@ -9,6 +9,7 @@ package storage
 import (
 	"bytes"
 	"context"
+	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
@@ -178,17 +179,110 @@ func ReadVault(ctx context.Context, base fs.Fs) (*vault.File, error) {
 	return vault.Unmarshal(b)
 }
 
-// WriteVault writes vault.json, replacing any old one.
-func WriteVault(ctx context.Context, base fs.Fs, v *vault.File) error {
+// ErrVaultExists means vault.json is already in Drive and a new one would
+// replace it.
+var ErrVaultExists = errors.New("this Google account already has a Sealdrive key")
+
+// WriteVault writes vault.json. With create set it refuses to replace one
+// that is already there, so setting up never overwrites an existing key.
+func WriteVault(ctx context.Context, base fs.Fs, v *vault.File, create bool) error {
 	b, err := v.Marshal()
 	if err != nil {
 		return err
 	}
 	src := object.NewStaticObjectInfo(vault.FileName, time.Now(), int64(len(b)), true, nil, base)
-	if o, err := base.NewObject(ctx, vault.FileName); err == nil {
+	o, err := base.NewObject(ctx, vault.FileName)
+	switch {
+	case err == nil && create:
+		return ErrVaultExists
+	case err == nil:
 		return o.Update(ctx, bytes.NewReader(b), src)
+	case !errors.Is(err, fs.ErrorObjectNotFound) && !errors.Is(err, fs.ErrorDirNotFound):
+		return err
 	}
 	_, err = base.Put(ctx, bytes.NewReader(b), src)
+	return err
+}
+
+// VaultObjectID returns the Drive file ID of vault.json, or "" when it has
+// none (the local test backend).
+func VaultObjectID(ctx context.Context, base fs.Fs) string {
+	o, err := base.NewObject(ctx, vault.FileName)
+	if err != nil {
+		return ""
+	}
+	if id, ok := o.(fs.IDer); ok {
+		return id.ID()
+	}
+	return ""
+}
+
+// MarkerName is a small plain file next to the data folder. It holds no
+// secret, only which vault the data belongs to, so a missing or replaced
+// vault.json can be noticed instead of quietly starting a new drive.
+const MarkerName = "sealdrive.json"
+
+// Marker is the content of MarkerName.
+type Marker struct {
+	Format    string    `json:"format"`
+	VaultID   string    `json:"vaultId"`
+	CreatedAt time.Time `json:"createdAt"`
+}
+
+// Top opens Sealdrive's top folder in My Drive (it holds the data folder
+// and the marker).
+func (b *Backend) Top(ctx context.Context) (fs.Fs, error) {
+	return b.newFs(ctx, "sdtop", b.top())
+}
+
+// HasData reports whether the encrypted data folder holds anything.
+func HasData(ctx context.Context, top fs.Fs) (bool, error) {
+	entries, err := top.List(ctx, DataFolder)
+	if errors.Is(err, fs.ErrorDirNotFound) {
+		return false, nil
+	}
+	if err != nil {
+		return false, err
+	}
+	return len(entries) > 0, nil
+}
+
+// ReadMarker reads the marker. It returns (nil, nil) when there is none.
+func ReadMarker(ctx context.Context, top fs.Fs) (*Marker, error) {
+	o, err := top.NewObject(ctx, MarkerName)
+	if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorDirNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	rc, err := o.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	b, err := io.ReadAll(io.LimitReader(rc, 64<<10))
+	if err != nil {
+		return nil, err
+	}
+	var m Marker
+	if err := json.Unmarshal(b, &m); err != nil {
+		return nil, fmt.Errorf("%s is damaged: %w", MarkerName, err)
+	}
+	return &m, nil
+}
+
+// WriteMarker writes the marker for a new vault.
+func WriteMarker(ctx context.Context, top fs.Fs, vaultID string) error {
+	b, err := json.MarshalIndent(Marker{Format: "sealdrive-marker-v1", VaultID: vaultID, CreatedAt: time.Now().UTC()}, "", "  ")
+	if err != nil {
+		return err
+	}
+	src := object.NewStaticObjectInfo(MarkerName, time.Now(), int64(len(b)), true, nil, top)
+	if o, err := top.NewObject(ctx, MarkerName); err == nil {
+		return o.Update(ctx, bytes.NewReader(b), src)
+	}
+	_, err = top.Put(ctx, bytes.NewReader(b), src)
 	return err
 }
 
@@ -308,16 +402,17 @@ func (s *Stack) DecryptPath(remote string) string {
 }
 
 // Close flushes pending uploads (waiting up to timeout) and shuts down.
-func (s *Stack) Close(timeout time.Duration) {
+// It returns how many files were still waiting to upload when it gave up.
+func (s *Stack) Close(timeout time.Duration) int {
 	deadline := time.Now().Add(timeout)
-	for time.Now().Before(deadline) {
-		if n := pendingUploads(s.VFS); n == 0 {
-			break
-		}
+	n := pendingUploads(s.VFS)
+	for n > 0 && time.Now().Before(deadline) {
 		time.Sleep(200 * time.Millisecond)
+		n = pendingUploads(s.VFS)
 	}
 	s.VFS.Shutdown()
 	s.VFS.CleanUp()
+	return n
 }
 
 func pendingUploads(v *vfs.VFS) int {

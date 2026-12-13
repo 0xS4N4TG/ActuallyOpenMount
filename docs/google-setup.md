@@ -1,5 +1,13 @@
 # Set up Google sign-in
 
+> **Use the same Google client on every Mac.** With app-only access, Google
+> only shows an app the files made by the same Google Cloud project. A build
+> with a different client ID can't see your key or your encrypted files, and
+> to it your Drive looks empty. Copy the same `config/google.env` to every
+> Mac you build on, and don't delete or remake the Cloud project. If a build
+> finds encrypted files but no key, Sealdrive refuses to make a new key and
+> tells you this.
+
 Sealdrive signs in with Google using an OAuth client that **you** own. This
 takes about ten minutes, once. Nobody else's server is involved: the app
 talks straight to Google from your Mac.

@@ -59,10 +59,13 @@ func TestVaultRoundTrip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteVault(ctx, base, v); err != nil {
+	if err := WriteVault(ctx, base, v, true); err != nil {
 		t.Fatal(err)
 	}
-	if err := WriteVault(ctx, base, v); err != nil { // overwrite works
+	if err := WriteVault(ctx, base, v, true); err != ErrVaultExists { // setup never replaces a key
+		t.Fatalf("second create: %v", err)
+	}
+	if err := WriteVault(ctx, base, v, false); err != nil { // an update works
 		t.Fatal(err)
 	}
 	got, err := ReadVault(ctx, base)

@@ -117,7 +117,7 @@ private struct WelcomeStep: View {
 struct PasswordFields: View {
     @Binding var password: String
     @Binding var confirm: String
-    static let minLength = 10
+    static let minLength = 12
 
     static func isValid(_ p: String, _ c: String) -> Bool { p.count >= minLength && p == c }
 
@@ -175,7 +175,7 @@ private struct CreatePasswordStep: View {
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             PasswordFields(password: $password, confirm: $confirm)
             Callout(systemImage: "exclamationmark.shield.fill", title: "Pick one you don't use anywhere else",
-                    text: "Anyone with this password and access to your Google account could open your files.")
+                    text: "Anyone with this password and access to your Google account could open your files. Turn on FileVault too: files you open are kept on this Mac unencrypted.")
             ErrorLine(text: model.message)
             HStack {
                 Spacer()
@@ -217,8 +217,7 @@ struct RecoveryKeyView: View {
             .textSelection(.enabled)
             HStack {
                 Button(copied ? "Copied" : "Copy") {
-                    NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(key, forType: .string)
+                    copySecret(key)
                     copied = true
                 }
                 Button("Save as Text File…") { saveToFile() }
@@ -317,5 +316,22 @@ private struct RecoverStep: View {
                     .disabled(model.working || key.count < 32 || !PasswordFields.isValid(password, confirm))
             }
         }
+    }
+}
+
+
+/// Copies a secret so clipboard managers and Universal Clipboard are told to
+/// skip it, and clears it again after a minute if it's still there.
+func copySecret(_ text: String) {
+    let pb = NSPasteboard.general
+    pb.clearContents()
+    let item = NSPasteboardItem()
+    item.setString(text, forType: .string)
+    item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.ConcealedType"))
+    item.setString("", forType: NSPasteboard.PasteboardType("org.nspasteboard.TransientType"))
+    pb.writeObjects([item])
+    let count = pb.changeCount
+    DispatchQueue.main.asyncAfter(deadline: .now() + 60) {
+        if NSPasteboard.general.changeCount == count { NSPasteboard.general.clearContents() }
     }
 }

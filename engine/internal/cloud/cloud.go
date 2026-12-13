@@ -61,6 +61,9 @@ type Ops interface {
 	DeleteForever(ctx context.Context, id string) error
 	Revisions(ctx context.Context, fileID string) ([]Revision, error)
 	OpenRevision(ctx context.Context, fileID, revisionID string) (io.ReadCloser, error)
+	// PruneRevisions deletes every stored version of a file but the
+	// current one.
+	PruneRevisions(ctx context.Context, fileID string) error
 }
 
 // OAuthConfig returns the Google OAuth settings for a desktop client.
@@ -187,9 +190,39 @@ func MissingScopes(granted string) []string {
 	return out
 }
 
-// DeleteForever removes a trashed item for good.
+// DeleteForever removes a trashed item for good. It refuses an item that
+// isn't in the trash.
 func (d *Drive) DeleteForever(ctx context.Context, id string) error {
+	f, err := d.svc.Files.Get(id).Fields("id,trashed").Context(ctx).Do()
+	if err != nil {
+		return err
+	}
+	if !f.Trashed {
+		return errors.New("that item isn't in Recently Deleted")
+	}
 	return d.svc.Files.Delete(id).Context(ctx).Do()
+}
+
+// PruneRevisions deletes all but the newest stored version of a file.
+func (d *Drive) PruneRevisions(ctx context.Context, fileID string) error {
+	revs, err := d.Revisions(ctx, fileID)
+	if err != nil {
+		return err
+	}
+	if len(revs) < 2 {
+		return nil
+	}
+	newest := revs[len(revs)-1] // Drive lists versions oldest first
+	var errs []error
+	for _, r := range revs {
+		if r.ID == newest.ID {
+			continue
+		}
+		if err := d.svc.Revisions.Delete(fileID, r.ID).Context(ctx).Do(); err != nil && !isNotFound(err) {
+			errs = append(errs, err)
+		}
+	}
+	return errors.Join(errs...)
 }
 
 // Revisions lists the stored versions of a file, oldest first.
@@ -250,6 +283,9 @@ func (Local) DeleteForever(context.Context, string) error {
 
 // Revisions returns nothing.
 func (Local) Revisions(context.Context, string) ([]Revision, error) { return nil, nil }
+
+// PruneRevisions does nothing locally; there are no versions.
+func (Local) PruneRevisions(context.Context, string) error { return nil }
 
 // OpenRevision is not supported locally.
 func (Local) OpenRevision(context.Context, string, string) (io.ReadCloser, error) {

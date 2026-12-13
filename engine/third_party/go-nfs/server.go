@@ -103,6 +103,10 @@ var registeredHandlers map[registeredHandlerID]HandleFunc
 //
 // The Server's Context is the parent of the context each request is
 // handled with.
+// AcceptFunc, when set, is asked about every new connection. Returning
+// false closes it at once. (Sealdrive patch.)
+var AcceptFunc func(net.Conn) bool
+
 func (s *Server) Serve(l net.Listener) error {
 	l = &onceCloseListener{Listener: l}
 	defer func() { _ = l.Close() }()
@@ -149,6 +153,13 @@ func (s *Server) Serve(l net.Listener) error {
 			return err
 		}
 		tempDelay = 0
+
+		// Sealdrive patch: let the embedding program refuse a connection
+		// before any NFS request is read.
+		if AcceptFunc != nil && !AcceptFunc(nc) {
+			_ = nc.Close()
+			continue
+		}
 
 		connCtx, cancel := context.WithCancel(serveCtx)
 		c := s.newConn(nc, cancel)

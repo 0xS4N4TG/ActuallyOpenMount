@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
+	"os"
 	"path/filepath"
 	"strings"
 	"testing"
@@ -155,5 +156,90 @@ func TestEngineFlow(t *testing.T) {
 	}
 	if code := c.do("POST", "/drive/eject", nil, nil); code != 200 {
 		t.Fatalf("eject: %d", code)
+	}
+}
+
+func newTestEngine(t *testing.T) (*Engine, client, Config) {
+	t.Helper()
+	dir := t.TempDir()
+	cfg := Config{
+		APIToken:   "0123456789abcdef0123",
+		SupportDir: filepath.Join(dir, "support"),
+		CacheDir:   filepath.Join(dir, "cache"),
+		LocalDir:   filepath.Join(dir, "cloud"),
+		NoMount:    true,
+	}
+	e := New(cfg)
+	srv := httptest.NewServer(e.Handler(func() {}))
+	t.Cleanup(srv.Close)
+	c := client{t, srv.URL, cfg.APIToken}
+	if code := c.do("POST", "/session", map[string]string{"token": "{}"}, nil); code != 200 {
+		t.Fatalf("session: %d", code)
+	}
+	return e, c, cfg
+}
+
+// If vault.json can't be seen but encrypted files (or the marker) are in
+// Drive, setup must refuse rather than make a new key.
+func TestNoNewKeyOverExistingFiles(t *testing.T) {
+	_, c, cfg := newTestEngine(t)
+	data := filepath.Join(cfg.LocalDir, "Sealdrive", "data")
+	if err := os.MkdirAll(data, 0o700); err != nil {
+		t.Fatal(err)
+	}
+	_ = os.WriteFile(filepath.Join(data, "a3kq9"), []byte("ciphertext"), 0o600)
+	var out map[string]string
+	if code := c.do("POST", "/vault/create", map[string]string{"password": "a good long password"}, &out); code != 409 || out["kind"] != "orphanData" {
+		t.Fatalf("create over files: %d %v", code, out)
+	}
+	_ = os.RemoveAll(data)
+	_ = os.WriteFile(filepath.Join(cfg.LocalDir, "Sealdrive", "sealdrive.json"), []byte(`{"vaultId":"old"}`), 0o600)
+	if code := c.do("POST", "/vault/create", map[string]string{"password": "a good long password"}, &out); code != 409 || out["kind"] != "orphanData" {
+		t.Fatalf("create over marker: %d %v", code, out)
+	}
+}
+
+func TestMarkerMismatchStopsConnect(t *testing.T) {
+	e, c, cfg := newTestEngine(t)
+	var keys Keys
+	if code := c.do("POST", "/vault/create", map[string]string{"password": "a good long password"}, &keys); code != 200 {
+		t.Fatalf("create: %d", code)
+	}
+	marker := filepath.Join(cfg.LocalDir, "Sealdrive", "sealdrive.json")
+	b, err := os.ReadFile(marker)
+	if err != nil || !strings.Contains(string(b), keys.VaultID) {
+		t.Fatalf("marker: %s %v", b, err)
+	}
+	_ = os.WriteFile(marker, []byte(`{"vaultId":"someone-else"}`), 0o600)
+	var out map[string]string
+	if code := c.do("POST", "/drive/connect", map[string]string{"masterKey": keys.MasterKey}, &out); code != 409 || out["kind"] != "vaultMismatch" {
+		t.Fatalf("connect with wrong marker: %d %v", code, out)
+	}
+	if _, err := e.stackOrErr(); err == nil {
+		t.Fatal("connected anyway")
+	}
+}
+
+func TestTrashOnlyListedIDsAndSignOutClearsCache(t *testing.T) {
+	_, c, cfg := newTestEngine(t)
+	var keys Keys
+	c.do("POST", "/vault/create", map[string]string{"password": "a good long password"}, &keys)
+	if code := c.do("POST", "/drive/connect", map[string]string{"masterKey": keys.MasterKey}, nil); code != 200 {
+		t.Fatalf("connect: %d", code)
+	}
+	for _, p := range []string{"/trash/restore", "/trash/delete"} {
+		if code := c.do("POST", p, map[string]string{"id": "some-drive-file-id"}, nil); code != 400 {
+			t.Fatalf("%s with unlisted id: %d", p, code)
+		}
+	}
+	cache := filepath.Join(cfg.CacheDir, keys.VaultID)
+	if _, err := os.Stat(cache); err != nil {
+		t.Fatalf("no cache after connect: %v", err)
+	}
+	if code := c.do("POST", "/signout", nil, nil); code != 200 {
+		t.Fatalf("signout: %d", code)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("cache left after sign-out: %v", err)
 	}
 }

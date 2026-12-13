@@ -19,18 +19,45 @@ Control-click the app in Finder, choose **Open**, then **Open** again.
 If you built the app yourself on the same Mac, macOS usually doesn't block it,
 because a local build has no quarantine flag.
 
+**A DMG someone sent you** is quarantined. On Apple silicon an ad-hoc signed
+app from it may say it "is damaged and can't be opened". That means "not
+notarized", not a broken file. If you trust who built it, run this once after
+copying it to Applications:
+
+```sh
+xattr -dr com.apple.quarantine /Applications/Sealdrive.app
+```
+
+Building it yourself is safer.
+
+## Building: Xcode or not
+
+`scripts/build-app.sh` makes a universal app (Apple silicon and Intel) when
+full Xcode is installed. With only the command line tools it builds for your
+Mac's own chip and says so.
+
 ## Keychain prompts
 
 The app keeps your Google sign-in and your key in the login keychain. Each new
 ad-hoc build has a new signature, so after an update macOS may ask whether
 Sealdrive may use its keychain items. Click **Always Allow**.
 
+To stop the prompts after rebuilds, make one self-signed code signing
+certificate in **Keychain Access → Certificate Assistant → Create a
+Certificate** (type: Code Signing), and build with
+`SIGN_IDENTITY="<its name>" scripts/build-app.sh` every time.
+
+If Sealdrive ever finds that the key saved on this Mac doesn't match the key
+file in Google Drive, it doesn't delete it. It renames the keychain item to
+`master-key-<vault id>-set-aside-<date>` and tells you. Keep that item until
+your files open again.
+
 ## Where things live
 
 | What | Where |
 |---|---|
 | The drive in Finder | `~/Sealdrive` (change it in Settings → Drive) |
-| Downloaded file cache | `~/Library/Caches/Sealdrive/<vault id>/` |
+| Downloaded file cache | `~/Library/Caches/Sealdrive/<vault id>/` (left out of backups, removed on sign-out) |
 | Offline folder list | `~/Library/Application Support/Sealdrive/` |
 | Engine log | `~/Library/Logs/Sealdrive/engine.log` |
 | Google sign-in and key | Login keychain, items named `Sealdrive (...)` |

@@ -100,6 +100,11 @@ final class AppModel: ObservableObject {
             let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Sealdrive")
             try? fm.createDirectory(at: support, withIntermediateDirectories: true)
             try? fm.createDirectory(at: caches, withIntermediateDirectories: true)
+            // Opened files are cached here decrypted. Keep them out of backups.
+            var cacheURL = caches
+            var rv = URLResourceValues()
+            rv.isExcludedFromBackup = true
+            try? cacheURL.setResourceValues(rv)
             let cfg = EngineConfig(clientId: AppConfig.clientID, clientSecret: AppConfig.clientSecret,
                                    supportDir: support.path, cacheDir: caches.path,
                                    apiToken: engine.apiToken, topFolder: "Sealdrive")
@@ -147,7 +152,15 @@ final class AppModel: ObservableObject {
                     await connect(masterKey: mk)
                     return
                 } catch let e as EngineError where e.kind == "badKey" {
-                    Keychain.delete(Keychain.masterKey(id)) // stale key from an older drive
+                    // The key on this Mac doesn't match the key file in Drive.
+                    // It may still be the only thing that opens the files, so
+                    // never delete it: move it aside under a new name and warn.
+                    if let kept = Keychain.setAside(Keychain.masterKey(id)) {
+                        phase = .unlock
+                        message = "The key saved on this Mac doesn't match the Sealdrive key in Google Drive. "
+                            + "Sealdrive kept the old key in your login keychain as \"\(kept)\". Don't delete it until your files open."
+                        return
+                    }
                 }
             }
             phase = .unlock
@@ -184,8 +197,20 @@ final class AppModel: ObservableObject {
     }
 
     func signOut() async {
-        if status.connected { await eject() }
-        _ = try? await engine.post("/signout") as Empty
+        // Files still uploading only exist in the local cache, which sign-out
+        // deletes. Wait for them first.
+        if status.pendingUploads > 0 || status.isUploading {
+            message = "Some files are still uploading. Wait for them to finish, then sign out."
+            return
+        }
+        do {
+            let _: Empty = try await engine.post("/signout")
+        } catch let e as EngineError where e.kind == "uploadsPending" {
+            message = e.message
+            return
+        } catch {
+            // Signed out on this Mac anyway; the engine may already be stopped.
+        }
         Keychain.delete(Keychain.googleToken)
         if let id = status.vaultId { Keychain.delete(Keychain.masterKey(id)) }
         itemCount = nil

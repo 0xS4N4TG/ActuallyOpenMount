@@ -142,7 +142,13 @@ restricted scope with a much stricter Google review, so Sealdrive doesn't do it.
 - **Folder structure is visible to Google**, though names aren't. See
   [docs/security.md](docs/security.md).
 - **Opened files are cached unencrypted** under `~/Library/Caches/Sealdrive`.
-  Use FileVault.
+  They're kept out of backups and deleted on sign-out. Use FileVault.
+- **Other programs on your Mac can reach the drive while it's connected.**
+  The Finder link is a local NFS server; Sealdrive only accepts the Mac's own
+  NFS client (reserved ports), but a program that tries hard can get past
+  that. See [docs/security.md](docs/security.md).
+- **Every Mac needs the same Google client.** A build made with another
+  Google Cloud project can't see your key or files.
 - Google Docs, Sheets and Slides are skipped; Sealdrive only stores its own
   encrypted files.
 

@@ -155,8 +155,10 @@ final class EngineClient: @unchecked Sendable {
             try? fm.removeItem(at: url)
         }
         if !fm.fileExists(atPath: url.path) {
-            fm.createFile(atPath: url.path, contents: nil)
+            // Only you can read it: engine messages can name your files.
+            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
         }
+        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
         let h = try? FileHandle(forWritingTo: url)
         _ = try? h?.seekToEnd()
         return h
