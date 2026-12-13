@@ -163,6 +163,14 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		return m{"path": p}, err
 	})
 
+	post("/integrity/trust", func(r *http.Request) (any, error) {
+		var in struct{ MasterKey string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.TrustCurrentFiles(r.Context(), in.MasterKey)
+	})
+
 	get("/offline", func(r *http.Request) (any, error) { return e.Offline(), nil })
 	post("/offline", func(r *http.Request) (any, error) {
 		var in struct {
@@ -227,6 +235,8 @@ func reply(w http.ResponseWriter, v any, err error) {
 			code, kind = http.StatusConflict, "orphanData"
 		case errors.Is(err, ErrVaultMismatch):
 			code, kind = http.StatusConflict, "vaultMismatch"
+		case errors.Is(err, ErrTampered):
+			code, kind = http.StatusConflict, "tampered"
 		case errors.Is(err, ErrUploadsPending):
 			code, kind = http.StatusConflict, "uploadsPending"
 		case errors.Is(err, vault.ErrWrongPassword), errors.Is(err, vault.ErrWrongRecoveryKey),

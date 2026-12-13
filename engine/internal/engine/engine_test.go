@@ -268,3 +268,63 @@ func TestClearCacheNeedsEject(t *testing.T) {
 		t.Fatalf("reconnect: %d", code)
 	}
 }
+
+func TestTamperedManifestStopsConnect(t *testing.T) {
+	_, c, cfg := newTestEngine(t)
+	var keys Keys
+	if code := c.do("POST", "/vault/create", map[string]string{"password": "a good long password"}, &keys); code != 200 {
+		t.Fatalf("create: %d", code)
+	}
+	connect := func() (int, map[string]any) {
+		var out map[string]any
+		code := c.do("POST", "/drive/connect", map[string]string{"masterKey": keys.MasterKey}, &out)
+		return code, out
+	}
+	if code, out := connect(); code != 200 {
+		t.Fatalf("connect: %d %v", code, out)
+	}
+	var st Status
+	c.do("GET", "/status", nil, &st)
+	if st.Integrity == nil {
+		t.Fatal("no integrity in status")
+	}
+	if code := c.do("POST", "/drive/eject", nil, nil); code != 200 {
+		t.Fatalf("eject: %d", code)
+	}
+	idx := filepath.Join(cfg.LocalDir, ".appdata", "manifest.json")
+	if _, err := os.Stat(idx); err != nil {
+		t.Fatalf("manifest not written: %v", err)
+	}
+	// The list in Drive is replaced with junk.
+	_ = os.WriteFile(idx, []byte(`{"format":"sealdrive-manifest-v1","vaultId":"x","seq":99}`), 0o600)
+	if code, out := connect(); code != 409 || out["kind"] != "tampered" {
+		t.Fatalf("tampered connect: %d %v", code, out)
+	}
+	if code := c.do("POST", "/integrity/trust", map[string]string{"masterKey": "bad"}, nil); code == 200 {
+		t.Fatal("trust with a bad key")
+	}
+	if code := c.do("POST", "/integrity/trust", map[string]string{"masterKey": keys.MasterKey}, nil); code != 200 {
+		t.Fatalf("trust: %d", code)
+	}
+	if code, out := connect(); code != 200 {
+		t.Fatalf("connect after trust: %d %v", code, out)
+	}
+	// Trusting needs the drive ejected.
+	if code := c.do("POST", "/integrity/trust", map[string]string{"masterKey": keys.MasterKey}, nil); code != 400 {
+		t.Fatalf("trust while connected: %d", code)
+	}
+	deadline := time.Now().Add(10 * time.Second)
+	for {
+		c.do("GET", "/status", nil, &st)
+		if st.Integrity != nil && !st.Integrity.Checking {
+			break
+		}
+		if time.Now().After(deadline) {
+			t.Fatal("check never finished")
+		}
+		time.Sleep(50 * time.Millisecond)
+	}
+	if len(st.Integrity.Problems) != 0 || st.Integrity.Error != "" {
+		t.Fatalf("integrity: %+v", st.Integrity)
+	}
+}

@@ -19,6 +19,7 @@ import (
 	"time"
 
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/gate"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/backend/drive"
@@ -136,6 +137,10 @@ func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) 
 	}
 	if rootFolderID != "" {
 		values["root_folder_id"] = rootFolderID
+	}
+	if rootFolderID == "appDataFolder" {
+		// The hidden app folder has no bin: delete old manifest parts for good.
+		values["use_trash"] = "false"
 	}
 	m, err := withDefaults("drive", values, func(key, value string) {
 		if key == "token" && b.OnToken != nil {
@@ -293,6 +298,9 @@ type Options struct {
 	CacheMaxAge  time.Duration // how long unused cached files stay
 	WriteBack    time.Duration // wait after a file closes before uploading
 	ReadOnly     bool
+	// Tracker, when set, is told about every change and checks every
+	// download (see package integrity).
+	Tracker gate.Tracker
 }
 
 // Stack is an opened, decrypted view of the drive.
@@ -320,6 +328,9 @@ func Open(ctx context.Context, b *Backend, master vault.MasterKey, ctl *gate.Con
 		return nil, fmt.Errorf("open drive: %w", err)
 	}
 	g := gate.Wrap(ctx, data, ctl)
+	if opt.Tracker != nil {
+		g.SetTracker(opt.Tracker)
+	}
 	remote := dataName + ":" + dataRoot
 	if b.IsLocal() {
 		remote = dataName + ":" + filepath.ToSlash(filepath.Join(b.LocalDir, filepath.FromSlash(dataRoot)))
@@ -443,3 +454,90 @@ func (s *Stack) PendingUploads() int { return pendingUploads(s.VFS) }
 
 // ensure operations is linked (used by callers through this package).
 var _ = operations.Copy
+
+// ManifestStore keeps the integrity manifest in the app data folder.
+type ManifestStore struct{ F fs.Fs }
+
+// Get reads a file.
+func (s ManifestStore) Get(ctx context.Context, name string) ([]byte, error) {
+	o, err := s.F.NewObject(ctx, name)
+	if errors.Is(err, fs.ErrorObjectNotFound) || errors.Is(err, fs.ErrorDirNotFound) {
+		return nil, integrity.ErrNotFound
+	}
+	if err != nil {
+		return nil, err
+	}
+	rc, err := o.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	return io.ReadAll(io.LimitReader(rc, 256<<20))
+}
+
+// Put writes a file, replacing one with the same name.
+func (s ManifestStore) Put(ctx context.Context, name string, b []byte) error {
+	src := object.NewStaticObjectInfo(name, time.Now(), int64(len(b)), true, nil, s.F)
+	if o, err := s.F.NewObject(ctx, name); err == nil {
+		return o.Update(ctx, bytes.NewReader(b), src)
+	}
+	_, err := s.F.Put(ctx, bytes.NewReader(b), src)
+	return err
+}
+
+// Delete removes a file.
+func (s ManifestStore) Delete(ctx context.Context, name string) error {
+	o, err := s.F.NewObject(ctx, name)
+	if err != nil {
+		return nil
+	}
+	return o.Remove(ctx)
+}
+
+// List lists the files.
+func (s ManifestStore) List(ctx context.Context) ([]integrity.Item, error) {
+	entries, err := s.F.List(ctx, "")
+	if errors.Is(err, fs.ErrorDirNotFound) {
+		return nil, nil
+	}
+	if err != nil {
+		return nil, err
+	}
+	var out []integrity.Item
+	for _, e := range entries {
+		if o, ok := e.(fs.Object); ok {
+			out = append(out, integrity.Item{Name: o.Remote(), ModTime: o.ModTime(ctx)})
+		}
+	}
+	return out, nil
+}
+
+// ListData lists every encrypted file under the data folder with its
+// encrypted size, for integrity checks. It goes around the gate.
+func (s *Stack) ListData(ctx context.Context, fn func(remote string, size int64) error) error {
+	return operations.ListFn(ctx, s.Gate.UnWrap(), func(o fs.Object) {
+		if err := fn(o.Remote(), o.Size()); err != nil {
+			fs.Errorf(nil, "integrity list: %v", err)
+		}
+	})
+}
+
+// ReadHeader reads the first bytes of an encrypted file without the
+// gate's check (used to fill in the manifest).
+func (s *Stack) ReadHeader(ctx context.Context, remote string) ([]byte, error) {
+	o, err := s.Gate.UnWrap().NewObject(ctx, remote)
+	if err != nil {
+		return nil, err
+	}
+	rc, err := o.Open(ctx, &fs.RangeOption{Start: 0, End: integrity.HeaderSize - 1})
+	if err != nil {
+		return nil, err
+	}
+	defer rc.Close()
+	b := make([]byte, integrity.HeaderSize)
+	n, err := io.ReadFull(rc, b)
+	if err != nil && n < integrity.HeaderSize {
+		return b[:n], nil
+	}
+	return b, nil
+}

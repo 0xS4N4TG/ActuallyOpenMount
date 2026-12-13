@@ -135,11 +135,14 @@ func (u *upload) add(n int) {
 	u.c.mu.Unlock()
 }
 
-// reader counts bytes and stops reading while paused.
+// reader counts bytes and stops reading while paused. It also keeps the
+// first HeaderSize bytes so the tracker can record the file's nonce.
 type reader struct {
-	ctx context.Context
-	in  io.Reader
-	u   *upload
+	ctx    context.Context
+	in     io.Reader
+	u      *upload
+	header []byte
+	onHead func([]byte)
 }
 
 func (r *reader) Read(p []byte) (int, error) {
@@ -148,7 +151,40 @@ func (r *reader) Read(p []byte) (int, error) {
 	}
 	n, err := r.in.Read(p)
 	r.u.add(n)
+	if r.onHead != nil && len(r.header) < HeaderSize && n > 0 {
+		k := min(HeaderSize-len(r.header), n)
+		r.header = append(r.header, p[:k]...)
+		if len(r.header) == HeaderSize {
+			r.onHead(r.header)
+			r.onHead = nil
+		}
+	}
 	return n, err
+}
+
+// HeaderSize is the size of an rclone crypt file header: 8 bytes of magic
+// and a 24-byte random nonce. Every encrypted file starts with one.
+const HeaderSize = 32
+
+// Tracker is told about every change the gate passes to Drive, and checks
+// every download that starts at the beginning of a file. Sealdrive uses it
+// to notice files that were swapped or rolled back in Drive.
+//
+// All paths are encrypted paths relative to the gate's root.
+type Tracker interface {
+	// Intent is called once the header of an upload has passed, before
+	// the upload finishes. Commit or Abort follows.
+	Intent(remote string, header []byte, size int64)
+	Commit(remote string, header []byte, size int64)
+	Abort(remote string)
+	Moved(src, dst string)
+	Copied(src, dst string)
+	DirMoved(src, dst string)
+	Removed(remote string)
+	Purged(dir string)
+	// CheckOpen is called with the first HeaderSize bytes of a download
+	// and the file's size in Drive. An error stops the download.
+	CheckOpen(ctx context.Context, remote string, header []byte, size int64) error
 }
 
 // Fs is a pausable wrapper around another Fs.
@@ -157,35 +193,39 @@ type Fs struct {
 	c        *Controller
 	features *fs.Features
 	wrapper  fs.Fs
+	tracker  Tracker
 }
+
+// SetTracker sets the tracker. Call it before the Fs is used.
+func (g *Fs) SetTracker(t Tracker) { g.tracker = t }
 
 // Wrap puts f behind controller c.
 func Wrap(ctx context.Context, f fs.Fs, c *Controller) *Fs {
 	g := &Fs{Fs: f, c: c}
 	g.features = (&fs.Features{
-		CanHaveEmptyDirectories: true,
-		DuplicateFiles:          true,
-		ReadMimeType:            true,
-		WriteMimeType:           true,
-		ReadMetadata:            true,
-		WriteMetadata:           true,
-		UserMetadata:            true,
-		ReadDirMetadata:         true,
-		WriteDirMetadata:        true,
-		WriteDirSetModTime:      true,
-		UserDirMetadata:         true,
+		CanHaveEmptyDirectories:  true,
+		DuplicateFiles:           true,
+		ReadMimeType:             true,
+		WriteMimeType:            true,
+		ReadMetadata:             true,
+		WriteMetadata:            true,
+		UserMetadata:             true,
+		ReadDirMetadata:          true,
+		WriteDirMetadata:         true,
+		WriteDirSetModTime:       true,
+		UserDirMetadata:          true,
 		DirModTimeUpdatesOnWrite: true,
-		PartialUploads:          true,
-		BucketBased:             true,
-		CaseInsensitive:         true,
-		NoMultiThreading:        true,
-		IsLocal:                 true,
-		SlowModTime:             true,
-		SlowHash:                true,
-		ServerSideAcrossConfigs: true,
-		FilterAware:             true,
-		Overlay:                 true,
-		ChunkWriterDoesntSeek:   true,
+		PartialUploads:           true,
+		BucketBased:              true,
+		CaseInsensitive:          true,
+		NoMultiThreading:         true,
+		IsLocal:                  true,
+		SlowModTime:              true,
+		SlowHash:                 true,
+		ServerSideAcrossConfigs:  true,
+		FilterAware:              true,
+		Overlay:                  true,
+		ChunkWriterDoesntSeek:    true,
 	}).Fill(ctx, g).Mask(ctx, f).WrapsFs(g, f)
 	return g
 }
@@ -247,13 +287,33 @@ func (g *Fs) NewObject(ctx context.Context, remote string) (fs.Object, error) {
 	return g.wrapObject(o), nil
 }
 
-func (g *Fs) gated(ctx context.Context, in io.Reader, src fs.ObjectInfo, do func(io.Reader) (fs.Object, error)) (fs.Object, error) {
+func (g *Fs) gated(ctx context.Context, in io.Reader, src fs.ObjectInfo, remote string, do func(io.Reader) (fs.Object, error)) (fs.Object, error) {
 	if err := g.c.wait(ctx); err != nil {
 		return nil, err
 	}
-	u := g.c.start(src.Remote(), src.Size())
-	o, err := do(&reader{ctx: ctx, in: in, u: u})
+	u := g.c.start(remote, src.Size())
+	r := &reader{ctx: ctx, in: in, u: u}
+	intended := false
+	if g.tracker != nil {
+		r.onHead = func(h []byte) {
+			intended = true
+			g.tracker.Intent(remote, h, src.Size())
+		}
+	}
+	o, err := do(r)
 	u.finish(err)
+	if g.tracker != nil {
+		switch {
+		case err == nil && len(r.header) == HeaderSize:
+			size := src.Size()
+			if o != nil {
+				size = o.Size()
+			}
+			g.tracker.Commit(remote, r.header, size)
+		case intended:
+			g.tracker.Abort(remote)
+		}
+	}
 	if err != nil {
 		return nil, err
 	}
@@ -262,24 +322,30 @@ func (g *Fs) gated(ctx context.Context, in io.Reader, src fs.ObjectInfo, do func
 
 // Put uploads a new object.
 func (g *Fs) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
-	return g.gated(ctx, in, src, func(r io.Reader) (fs.Object, error) { return g.Fs.Put(ctx, r, src, options...) })
+	return g.gated(ctx, in, src, src.Remote(), func(r io.Reader) (fs.Object, error) { return g.Fs.Put(ctx, r, src, options...) })
 }
 
 // PutStream uploads an object of unknown size.
 func (g *Fs) PutStream(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
 	do := g.Fs.Features().PutStream
-	return g.gated(ctx, in, src, func(r io.Reader) (fs.Object, error) { return do(ctx, r, src, options...) })
+	return g.gated(ctx, in, src, src.Remote(), func(r io.Reader) (fs.Object, error) { return do(ctx, r, src, options...) })
 }
 
 // Copy copies on the server side.
 func (g *Fs) Copy(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
 	o, err := g.Fs.Features().Copy(ctx, unwrap(src), remote)
+	if err == nil && g.tracker != nil {
+		g.tracker.Copied(src.Remote(), remote)
+	}
 	return g.wrapObject(o), err
 }
 
 // Move moves on the server side.
 func (g *Fs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
 	o, err := g.Fs.Features().Move(ctx, unwrap(src), remote)
+	if err == nil && g.tracker != nil {
+		g.tracker.Moved(src.Remote(), remote)
+	}
 	return g.wrapObject(o), err
 }
 
@@ -288,12 +354,20 @@ func (g *Fs) DirMove(ctx context.Context, src fs.Fs, srcRemote, dstRemote string
 	if s, ok := src.(*Fs); ok {
 		src = s.Fs
 	}
-	return g.Fs.Features().DirMove(ctx, src, srcRemote, dstRemote)
+	err := g.Fs.Features().DirMove(ctx, src, srcRemote, dstRemote)
+	if err == nil && g.tracker != nil {
+		g.tracker.DirMoved(srcRemote, dstRemote)
+	}
+	return err
 }
 
 // Purge deletes a directory and its contents.
 func (g *Fs) Purge(ctx context.Context, dir string) error {
-	return g.Fs.Features().Purge(ctx, dir)
+	err := g.Fs.Features().Purge(ctx, dir)
+	if err == nil && g.tracker != nil {
+		g.tracker.Purged(dir)
+	}
+	return err
 }
 
 // CleanUp empties the trash.
@@ -354,11 +428,95 @@ func (o *Object) UnWrap() fs.Object { return o.Object }
 
 // Update overwrites the object.
 func (o *Object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) error {
-	_, err := o.g.gated(ctx, in, src, func(r io.Reader) (fs.Object, error) {
+	_, err := o.g.gated(ctx, in, src, o.Object.Remote(), func(r io.Reader) (fs.Object, error) {
 		return o.Object, o.Object.Update(ctx, r, src, options...)
 	})
 	return err
 }
+
+// Remove deletes the object (to Drive's trash).
+func (o *Object) Remove(ctx context.Context) error {
+	err := o.Object.Remove(ctx)
+	if err == nil && o.g.tracker != nil {
+		o.g.tracker.Removed(o.Object.Remote())
+	}
+	return err
+}
+
+// Open opens the object for reading. A read that starts at the beginning
+// of the file is checked against the tracker once the header has arrived,
+// before any of it is handed on. Rclone's crypt layer reads the header
+// first for every read, whatever the offset, so every download is checked.
+func (o *Object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
+	rc, err := o.Object.Open(ctx, options...)
+	if err != nil || o.g.tracker == nil || openStart(options) != 0 {
+		return rc, err
+	}
+	return &checkReader{ctx: ctx, rc: rc, o: o}, nil
+}
+
+func openStart(options []fs.OpenOption) int64 {
+	var start int64
+	for _, opt := range options {
+		switch x := opt.(type) {
+		case *fs.RangeOption:
+			if x.Start < 0 {
+				return -1 // the last N bytes
+			}
+			start = x.Start
+		case *fs.SeekOption:
+			start = x.Offset
+		}
+	}
+	return start
+}
+
+// checkReader holds back the header until the tracker has checked it.
+type checkReader struct {
+	ctx     context.Context
+	rc      io.ReadCloser
+	o       *Object
+	header  []byte
+	pending []byte // checked header bytes not yet handed on
+	checked bool
+	err     error
+}
+
+func (c *checkReader) Read(p []byte) (int, error) {
+	if c.err != nil && len(c.pending) == 0 {
+		return 0, c.err
+	}
+	for !c.checked {
+		buf := make([]byte, HeaderSize-len(c.header))
+		n, err := c.rc.Read(buf)
+		c.header = append(c.header, buf[:n]...)
+		if len(c.header) == HeaderSize || err != nil {
+			c.checked = true
+			if cerr := c.o.g.tracker.CheckOpen(c.ctx, c.o.Object.Remote(), c.header, c.o.Object.Size()); cerr != nil {
+				c.err = cerr
+				return 0, cerr
+			}
+			c.pending = c.header
+			if err != nil && len(c.pending) == 0 {
+				return 0, err
+			}
+			if err != nil {
+				c.err = err // hand on what we have, then the error
+			}
+		}
+	}
+	if len(c.pending) > 0 {
+		n := copy(p, c.pending)
+		c.pending = c.pending[n:]
+		return n, nil
+	}
+	if c.err != nil {
+		return 0, c.err
+	}
+	return c.rc.Read(p)
+}
+
+func (c *checkReader) Close() error { return c.rc.Close() }
 
 // ID returns the backend's id for the object (the Drive file id).
 func (o *Object) ID() string {

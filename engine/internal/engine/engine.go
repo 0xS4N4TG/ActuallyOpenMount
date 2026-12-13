@@ -21,6 +21,7 @@ import (
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/auth"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/cloud"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/gate"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/mount"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/storage"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
@@ -72,6 +73,11 @@ type Engine struct {
 	idxTime time.Time
 
 	stopPins chan struct{}
+
+	// man is the integrity manifest of the connected drive.
+	man        *integrity.Manifest
+	checkState string // "", "checking", "done"
+	checkErr   string
 }
 
 // New makes an engine.
@@ -559,8 +565,12 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 			return fmt.Errorf("cache size: %w", err)
 		}
 	}
+	man, err := e.openManifest(ctx, b, m, vf, false)
+	if err != nil {
+		return err
+	}
 	cacheDir := filepath.Join(e.cfg.CacheDir, vf.VaultID)
-	st, err := storage.Open(context.Background(), b, m, e.ctl, storage.Options{CacheDir: cacheDir, CacheMaxSize: size})
+	st, err := storage.Open(context.Background(), b, m, e.ctl, storage.Options{CacheDir: cacheDir, CacheMaxSize: size, Tracker: man})
 	if err != nil {
 		return err
 	}
@@ -586,12 +596,124 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	}
 	e.mu.Lock()
 	e.stack, e.mnt, e.lastErr = st, mnt, ""
+	e.man, e.checkState, e.checkErr = man, "checking", ""
 	e.stopPins = make(chan struct{})
 	stop := e.stopPins
 	e.mu.Unlock()
+	man.Run()
+	go e.checkIntegrity(man, st)
 	e.loadPins(vf.VaultID)
 	go e.pinLoop(stop)
 	return nil
+}
+
+// ---- integrity ----------------------------------------------------------
+
+// ErrTampered means the signed list of files in Drive failed its check.
+var ErrTampered = integrity.ErrTampered
+
+func (e *Engine) writerID() string {
+	p := filepath.Join(e.cfg.SupportDir, "mac-id")
+	if b, err := os.ReadFile(p); err == nil && len(strings.TrimSpace(string(b))) == 16 {
+		return strings.TrimSpace(string(b))
+	}
+	id := integrity.NewWriterID()
+	_ = os.MkdirAll(e.cfg.SupportDir, 0o700)
+	_ = os.WriteFile(p, []byte(id+"\n"), 0o600)
+	return id
+}
+
+func (e *Engine) manifestOptions(ctx context.Context, b *storage.Backend, m vault.MasterKey, vf *vault.File) (integrity.Options, error) {
+	base, err := b.AppData(ctx)
+	if err != nil {
+		return integrity.Options{}, err
+	}
+	fresh := false
+	if top, err := b.Top(ctx); err == nil {
+		has, err := storage.HasData(ctx, top)
+		if err != nil {
+			return integrity.Options{}, err
+		}
+		fresh = !has
+	}
+	return integrity.Options{
+		Store:    storage.ManifestStore{F: base},
+		Key:      m.ManifestKey(),
+		VaultID:  vf.VaultID,
+		StateDir: e.cfg.SupportDir,
+		Writer:   e.writerID(),
+		Fresh:    fresh,
+	}, nil
+}
+
+func (e *Engine) openManifest(ctx context.Context, b *storage.Backend, m vault.MasterKey, vf *vault.File, reset bool) (*integrity.Manifest, error) {
+	opt, err := e.manifestOptions(ctx, b, m, vf)
+	if err != nil {
+		return nil, err
+	}
+	if reset {
+		return integrity.Reset(ctx, opt)
+	}
+	return integrity.Open(ctx, opt)
+}
+
+// checkIntegrity fills in files the manifest doesn't know yet (a drive
+// from before it existed), then compares Drive's file list with it.
+func (e *Engine) checkIntegrity(man *integrity.Manifest, st *storage.Stack) {
+	ctx, cancel := context.WithTimeout(context.Background(), time.Hour)
+	defer cancel()
+	err := man.Adopt(ctx, st.ListData, st.ReadHeader)
+	if err == nil {
+		err = man.Verify(ctx, st.ListData)
+	}
+	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.man != man {
+		return
+	}
+	e.checkState = "done"
+	if err != nil {
+		e.checkErr = err.Error()
+	}
+}
+
+// IntegrityProblem is a file that failed a check, by its real name.
+type IntegrityProblem struct {
+	Name string `json:"name"`
+	Kind string `json:"kind"` // changed, unknown or missing
+}
+
+// IntegrityView is the integrity part of Status.
+type IntegrityView struct {
+	Checking bool               `json:"checking"`
+	Problems []IntegrityProblem `json:"problems"`
+	Error    string             `json:"error,omitempty"`
+}
+
+// TrustCurrentFiles starts a new manifest from what is in Drive now, after
+// the person chose to keep the files Sealdrive warned about. The drive
+// must be ejected.
+func (e *Engine) TrustCurrentFiles(ctx context.Context, masterKey string) error {
+	if _, err := e.stackOrErr(); err == nil {
+		return badRequest{ErrStillConnected}
+	}
+	b, _, _, err := e.session()
+	if err != nil {
+		return err
+	}
+	vf, err := e.mustVault(ctx)
+	if err != nil {
+		return err
+	}
+	m, err := vault.ParseMasterKey(masterKey)
+	if err != nil {
+		return err
+	}
+	if err := vf.Check(m); err != nil {
+		return err
+	}
+	_, err = e.openManifest(ctx, b, m, vf, true)
+	return err
 }
 
 // Eject unmounts and closes the drive, letting uploads finish first.
@@ -618,6 +740,15 @@ func (e *Engine) eject(wait time.Duration) (int, error) {
 	if st != nil {
 		e.ctl.SetPaused(false)
 		left = st.Close(wait)
+	}
+	e.mu.Lock()
+	man := e.man
+	e.man, e.checkState, e.checkErr = nil, "", ""
+	e.mu.Unlock()
+	if man != nil {
+		if merr := man.Close(time.Minute); merr != nil && err == nil {
+			err = fmt.Errorf("couldn't save the file list to Google Drive: %w", merr)
+		}
 	}
 	return left, err
 }
@@ -658,6 +789,7 @@ type Status struct {
 	OnMacBytes     int64          `json:"onMacBytes"`
 	TokenGen       int            `json:"tokenGen"`
 	LastError      string         `json:"lastError,omitempty"`
+	Integrity      *IntegrityView `json:"integrity,omitempty"`
 }
 
 // Status returns the current state.
@@ -667,8 +799,19 @@ func (e *Engine) Status() Status {
 	if e.vf != nil {
 		s.HasVault, s.VaultID = true, e.vf.VaultID
 	}
-	st, mnt := e.stack, e.mnt
+	st, mnt, man := e.stack, e.mnt, e.man
+	checking, checkErr := e.checkState == "checking", e.checkErr
 	e.mu.Unlock()
+	if st != nil && man != nil {
+		iv := &IntegrityView{Checking: checking, Problems: []IntegrityProblem{}, Error: checkErr}
+		for _, p := range man.Problems() {
+			iv.Problems = append(iv.Problems, IntegrityProblem{Name: st.DecryptPath(p.Remote), Kind: p.Kind})
+		}
+		if werr := man.LastError(); werr != nil && iv.Error == "" {
+			iv.Error = werr.Error()
+		}
+		s.Integrity = iv
+	}
 	snap := e.ctl.Snapshot()
 	s.Paused = snap.Paused
 	if st != nil {

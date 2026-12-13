@@ -38,6 +38,7 @@ const (
 	infoKeyCheck    = "sealdrive key check v1"
 	infoCryptPass   = "sealdrive rclone password v1"
 	infoCryptSalt   = "sealdrive rclone salt v1"
+	infoManifest    = "sealdrive manifest hmac v1"
 	aadSealed       = "sealdrive sealed master key v1"
 	FileName        = "vault.json"
 )
@@ -188,6 +189,9 @@ func (k MasterKey) CryptSecrets() (password, salt string) {
 	enc := base64.RawURLEncoding
 	return enc.EncodeToString(k.derive(infoCryptPass, 32)), enc.EncodeToString(k.derive(infoCryptSalt, 32))
 }
+
+// ManifestKey signs the list of files kept in Drive (package integrity).
+func (k MasterKey) ManifestKey() []byte { return k.derive(infoManifest, 32) }
 
 // RecoveryKey is the human-readable backup of the master key's sealing key.
 type RecoveryKey [recoveryBytes]byte
