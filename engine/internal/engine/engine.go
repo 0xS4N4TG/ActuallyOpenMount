@@ -215,6 +215,26 @@ func (e *Engine) SignOut() error {
 	return err
 }
 
+// ErrStillConnected means a step needs the drive ejected first.
+var ErrStillConnected = errors.New("eject the drive first")
+
+// ClearCache deletes the decrypted copies kept on this Mac. The drive must
+// be ejected, so nothing is open or waiting to upload. Offline folders stay
+// marked and download again after the next connect.
+func (e *Engine) ClearCache(ctx context.Context) error {
+	if _, err := e.stackOrErr(); err == nil {
+		return badRequest{ErrStillConnected}
+	}
+	vf, err := e.mustVault(ctx)
+	if err != nil {
+		return err
+	}
+	if e.cfg.CacheDir == "" || vf.VaultID == "" || strings.ContainsAny(vf.VaultID, "/\\") || vf.VaultID == "." || vf.VaultID == ".." {
+		return nil
+	}
+	return os.RemoveAll(filepath.Join(e.cfg.CacheDir, vf.VaultID))
+}
+
 // removeLocalCopies deletes the decrypted cache and pin list for a vault.
 func (e *Engine) removeLocalCopies(vaultID string) error {
 	if vaultID == "" || strings.ContainsAny(vaultID, "/\\") || vaultID == "." || vaultID == ".." {

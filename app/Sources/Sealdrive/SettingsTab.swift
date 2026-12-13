@@ -11,6 +11,7 @@ struct SettingsTab: View {
     @State private var confirmSignOut = false
     @State private var error: String?
     @State private var needsReconnect = false
+    @State private var confirmClear = false
 
     var body: some View {
         Form {
@@ -57,6 +58,14 @@ struct SettingsTab: View {
                     Text("100 GB").tag("100G")
                 }
                 .onChange(of: cacheSize) { _ in needsReconnect = true }
+                LabeledContent("On this Mac") {
+                    HStack {
+                        Text(Fmt.bytes(model.status.onMacBytes))
+                            .font(.system(size: 12)).foregroundStyle(.secondary)
+                        Button("Remove Downloaded Copies…") { confirmClear = true }
+                            .disabled(model.working || model.status.isUploading)
+                    }
+                }
                 if needsReconnect {
                     HStack {
                         Text("Reconnect the drive to use the new setting.").font(.system(size: 11)).foregroundStyle(.secondary)
@@ -105,6 +114,12 @@ struct SettingsTab: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Your current recovery key will stop working. Your password and your files stay the same.")
+        }
+        .alert("Remove downloaded copies?", isPresented: $confirmClear) {
+            Button("Remove", role: .destructive) { Task { await model.removeDownloadedCopies() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("The drive is ejected for a moment while Sealdrive deletes the copies of your files kept on this Mac, then it connects again. Your files stay in Google Drive. Offline folders download again afterwards.")
         }
         .alert("Sign out of Sealdrive?", isPresented: $confirmSignOut) {
             Button("Sign Out", role: .destructive) { Task { await model.signOut() } }

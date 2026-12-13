@@ -79,7 +79,8 @@ won't open. See weak spot 6 for what isn't detected.
 2. **Opened files are cached unencrypted on this Mac** in
    `~/Library/Caches/Sealdrive/`. That's how streaming and "kept on this Mac"
    work. The folder is left out of Time Machine and similar backups, and
-   **Sign Out** deletes it (after uploads finish). Turn on **FileVault** so
+   **Sign Out** deletes it (after uploads finish). **Settings → Drive → Remove
+   Downloaded Copies** deletes it at any time. Turn on **FileVault** so
    the disk itself is encrypted.
 3. **The Finder link is a local NFS server.** While the drive is connected,
    the engine serves the decrypted files to the Mac's own NFS client on a

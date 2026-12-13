@@ -114,6 +114,7 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		return e.Status(), err
 	})
 	post("/drive/eject", func(r *http.Request) (any, error) { err := e.Eject(); return e.Status(), err })
+	post("/cache/clear", func(r *http.Request) (any, error) { return m{}, e.ClearCache(r.Context()) })
 	post("/uploads/pause", func(r *http.Request) (any, error) { e.SetPaused(true); return e.Status(), nil })
 	post("/uploads/resume", func(r *http.Request) (any, error) { e.SetPaused(false); return e.Status(), nil })
 

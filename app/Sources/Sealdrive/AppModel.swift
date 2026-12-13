@@ -315,6 +315,24 @@ final class AppModel: ObservableObject {
         }
     }
 
+    /// Deletes the decrypted copies kept on this Mac. The engine only does
+    /// this with the drive ejected, so eject, clear, and connect again.
+    func removeDownloadedCopies() async {
+        if status.isUploading {
+            message = "Some files are still uploading. Wait for them to finish first."
+            return
+        }
+        let wasConnected = status.connected
+        if wasConnected { await eject() }
+        if message != nil { return } // eject failed; leave things as they are
+        await run {
+            let _: Empty = try await self.engine.post("/cache/clear")
+        }
+        let clearError = message
+        if wasConnected { await connect() }
+        if message == nil { message = clearError }
+    }
+
     func reconnect() async {
         if status.connected { await eject() }
         await connect()

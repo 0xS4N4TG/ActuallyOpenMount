@@ -243,3 +243,28 @@ func TestTrashOnlyListedIDsAndSignOutClearsCache(t *testing.T) {
 		t.Fatalf("cache left after sign-out: %v", err)
 	}
 }
+
+func TestClearCacheNeedsEject(t *testing.T) {
+	_, c, cfg := newTestEngine(t)
+	var keys Keys
+	c.do("POST", "/vault/create", map[string]string{"password": "a good long password"}, &keys)
+	if code := c.do("POST", "/drive/connect", map[string]string{"masterKey": keys.MasterKey}, nil); code != 200 {
+		t.Fatalf("connect: %d", code)
+	}
+	cache := filepath.Join(cfg.CacheDir, keys.VaultID)
+	if code := c.do("POST", "/cache/clear", nil, nil); code != 400 {
+		t.Fatalf("clear while connected: %d", code)
+	}
+	if code := c.do("POST", "/drive/eject", nil, nil); code != 200 {
+		t.Fatalf("eject: %d", code)
+	}
+	if code := c.do("POST", "/cache/clear", nil, nil); code != 200 {
+		t.Fatalf("clear: %d", code)
+	}
+	if _, err := os.Stat(cache); !os.IsNotExist(err) {
+		t.Fatalf("cache still there: %v", err)
+	}
+	if code := c.do("POST", "/drive/connect", map[string]string{"masterKey": keys.MasterKey}, nil); code != 200 {
+		t.Fatalf("reconnect: %d", code)
+	}
+}
