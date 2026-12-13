@@ -9,11 +9,13 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"strings"
 	"time"
 
 	"golang.org/x/oauth2"
 	"golang.org/x/oauth2/google"
 	drive "google.golang.org/api/drive/v3"
+	"google.golang.org/api/googleapi"
 	"google.golang.org/api/option"
 )
 
@@ -135,17 +137,25 @@ func (d *Drive) ListTrash(ctx context.Context) ([]TrashItem, error) {
 }
 
 // Restore takes an item out of the trash, and any trashed folders above it
-// so it shows up again where it was.
+// so it shows up again where it was. It stops at the first folder that
+// isn't in the trash: in Drive a trashed folder puts everything under it in
+// the trash too, so nothing above that can be trashed. It also stops at a
+// folder the app can't see, such as My Drive itself, which the app-only
+// (drive.file) access never reaches.
 func (d *Drive) Restore(ctx context.Context, id string) error {
 	for i := 0; id != "" && i < 64; i++ {
 		f, err := d.svc.Files.Get(id).Fields("id,trashed,parents").Context(ctx).Do()
 		if err != nil {
+			if i > 0 && isNotFound(err) {
+				return nil
+			}
 			return err
 		}
-		if f.Trashed {
-			if _, err := d.svc.Files.Update(id, &drive.File{Trashed: false, ForceSendFields: []string{"Trashed"}}).Context(ctx).Do(); err != nil {
-				return err
-			}
+		if !f.Trashed {
+			return nil
+		}
+		if _, err := d.svc.Files.Update(id, &drive.File{Trashed: false, ForceSendFields: []string{"Trashed"}}).Context(ctx).Do(); err != nil {
+			return err
 		}
 		id = ""
 		if len(f.Parents) > 0 {
@@ -153,6 +163,28 @@ func (d *Drive) Restore(ctx context.Context, id string) error {
 		}
 	}
 	return nil
+}
+
+func isNotFound(err error) bool {
+	var ge *googleapi.Error
+	return errors.As(err, &ge) && (ge.Code == http.StatusNotFound || ge.Code == http.StatusForbidden)
+}
+
+// MissingScopes returns the scopes in Scopes that Google's granted list
+// (the token's space-separated "scope" field) leaves out. Google's consent
+// screen lets people untick boxes, and Sealdrive needs both.
+func MissingScopes(granted string) []string {
+	have := map[string]bool{}
+	for _, s := range strings.Fields(granted) {
+		have[s] = true
+	}
+	var out []string
+	for _, s := range Scopes {
+		if !have[s] {
+			out = append(out, s)
+		}
+	}
+	return out
 }
 
 // DeleteForever removes a trashed item for good.
@@ -207,7 +239,9 @@ func (l Local) Account(context.Context) (*Account, error) {
 func (Local) ListTrash(context.Context) ([]TrashItem, error) { return nil, nil }
 
 // Restore is not supported locally.
-func (Local) Restore(context.Context, string) error { return errors.New("not available without Google Drive") }
+func (Local) Restore(context.Context, string) error {
+	return errors.New("not available without Google Drive")
+}
 
 // DeleteForever is not supported locally.
 func (Local) DeleteForever(context.Context, string) error {

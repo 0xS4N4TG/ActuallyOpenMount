@@ -17,8 +17,9 @@ look and wording; it matches OpenMount's features and flow, not its branding.
 
 ## The flow
 
-1. **Sign in with Google** in the app. Sealdrive only gets access to its own
-   folder in your Drive (`drive.file`) and a hidden app folder (`drive.appdata`).
+1. **Sign in with Google** in the app. Sealdrive asks for app-only access:
+   the files it makes itself (`drive.file`) and a hidden app folder
+   (`drive.appdata`). It never asks for your whole Drive.
 2. **Choose a password.** It locks your key, and the locked copy is kept in
    Drive's hidden app folder so your other Macs can unlock it.
 3. **Save your recovery key** (8 groups of 4 characters). It's shown once.
@@ -46,7 +47,7 @@ look and wording; it matches OpenMount's features and flow, not its branding.
 | Quick search ⌃⌥O | Built |
 | Second Mac with password, recovery key | Built |
 | Open at login | Built |
-| Share links, file requests | Not yet. They need a hosted page that decrypts in the browser and per-file keys. |
+| Share links, file requests | Not planned. Files are encrypted in Drive, so a plain Drive link would give people unreadable data. |
 
 ### Differences from OpenMount
 
@@ -116,6 +117,22 @@ local folder in place of Google Drive:
 - the Finder mount on macOS: mounting into `~/Sealdrive` as a normal user,
   how Finder shows it in the sidebar, Get Info showing "Zero bytes on disk";
 - Open at login for an ad-hoc signed app.
+
+## Files already in your Google Drive
+
+Sealdrive can't see them, and it doesn't touch them. With app-only access
+Google only shows Sealdrive the files it made itself, and the encrypted drive
+lives in its own `Sealdrive` folder.
+
+To encrypt a file you already have in Drive:
+
+1. Download it from Google Drive.
+2. Drop it into the Sealdrive drive in Finder (or on the menu bar icon).
+3. Once it has uploaded, delete the plain copy from Google Drive, and empty
+   Drive's bin if you want it gone straight away.
+
+A one-click "import from my Drive" would need full Drive access, which is a
+restricted scope with a much stricter Google review, so Sealdrive doesn't do it.
 
 ## Known limits
 

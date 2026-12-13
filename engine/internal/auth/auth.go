@@ -92,6 +92,13 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 			f.finish(Result{Err: errors.New("Google returned no refresh token")})
 			return
 		}
+		if granted, _ := tok.Extra("scope").(string); granted != "" {
+			if miss := cloud.MissingScopes(granted); len(miss) > 0 {
+				fmt.Fprintf(w, page, "Sealdrive needs both permissions", "Go back to Sealdrive, sign in again, and leave both Google Drive boxes ticked.")
+				f.finish(Result{Err: errors.New("Google sign-in left out a permission Sealdrive needs; sign in again and keep both Drive boxes ticked")})
+				return
+			}
+		}
 		b, _ := json.Marshal(tok)
 		fmt.Fprintf(w, page, "You're signed in", "You can close this tab and go back to Sealdrive.")
 		f.finish(Result{TokenJSON: string(b)})

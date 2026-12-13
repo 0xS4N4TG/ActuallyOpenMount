@@ -25,17 +25,41 @@ talks straight to Google from your Mac.
    - `https://www.googleapis.com/auth/drive.file`
    - `https://www.googleapis.com/auth/drive.appdata`
 
-   Both are "non-sensitive" scopes. `drive.file` only lets Sealdrive see
-   files it made itself, never the rest of your Drive. `drive.appdata` is the
-   hidden app folder where the password-locked key is kept.
+   Add nothing else. Both are **non-sensitive** scopes, which is what keeps
+   Sealdrive on Google's light review (see below). `drive.file` only lets
+   Sealdrive see files it made itself, never the rest of your Drive.
+   `drive.appdata` is the hidden app folder where the password-locked key is
+   kept. Don't add `drive`, `drive.readonly` or `drive.metadata`: those are
+   restricted scopes and bring a much stricter review.
 4. Under **Audience** (or **Test users**), add the Google accounts that will
    use the app. While the app is in **Testing**, only those accounts can sign
    in, and Google asks them to sign in again every 7 days.
 
-   To avoid the 7-day sign-in, press **Publish app**. Because both scopes are
-   non-sensitive, Google doesn't need to review the app, but it may show an
-   "unverified app" screen until you verify the brand. That's normal for a
+   To avoid the 7-day sign-in, press **Publish app**. That's enough for a
    personal build.
+
+## If other people will use your build: basic verification
+
+Because Sealdrive only uses non-sensitive scopes, publishing it for anyone
+needs Google's **basic (brand) verification**, not the restricted-scope
+review. There is no fee. Google asks for:
+
+- a **homepage** for the app (a simple page is fine, for example a GitHub
+  Pages site),
+- a **privacy policy** page, linked from the homepage, that says what the app
+  does with Google data (Sealdrive: it stores only encrypted files and an
+  encrypted key in the user's own Drive, and sends nothing to any other
+  server),
+- an **authorised domain** for both pages, verified as yours in Google Search
+  Console,
+- the app name and logo, matching what the homepage shows.
+
+Fill these in under **Branding**, add the domain under **Authorised
+domains**, then submit from **Verification centre**.
+
+When people sign in, Google may show each permission with its own tick box.
+Sealdrive needs both; if one is left unticked, the app says so and asks them
+to sign in again.
 
 ## 4. Make the OAuth client
 
@@ -63,9 +87,13 @@ repository.
 
 | Scope | Why |
 |---|---|
-| `drive.file` | Make and read the encrypted files in the `Sealdrive` folder of My Drive, move them to the bin, list versions. |
+| `drive.file` | Make and read the encrypted files in the `Sealdrive` folder of My Drive, move them to the bin and restore them (Recently Deleted), list and restore versions. |
 | `drive.appdata` | Keep `vault.json` (your password-locked key) in Drive's hidden app folder. |
 
 Sign-in uses Google's loopback flow: the app opens your browser, Google sends
 you back to `http://127.0.0.1:<random port>` on your own Mac, and the engine
 keeps the refresh token. The app saves it in your login keychain.
+
+Quick search runs on your Mac over the decrypted file names, so it needs no
+extra Google access. Files that were already in your Drive before Sealdrive
+aren't visible to it; see "Files already in your Google Drive" in the README.
