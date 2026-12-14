@@ -1,0 +1,141 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="referrer" content="no-referrer">
+<title>Shared file · Sealdrive</title>
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+<style>
+  .card { max-width: 520px; margin: 64px auto; padding: 28px; border: 1px solid var(--line); border-radius: 20px; background: var(--surface); }
+  .card h1 { font-size: 22px; margin: 14px 0 6px; word-break: break-word; }
+  .meta { color: var(--muted); font-size: 15px; margin: 0 0 22px; }
+  .bar { height: 10px; border-radius: 6px; background: var(--code); overflow: hidden; margin: 18px 0 8px; }
+  .bar > i { display: block; height: 100%; width: 0; background: var(--accent); transition: width .2s ease-out; }
+  .hint { color: var(--muted); font-size: 14px; margin-top: 18px; }
+  .err { color: #c2410c; }
+  button.btn { border: 0; cursor: pointer; font: inherit; }
+  button.btn[disabled] { opacity: .5; cursor: default; }
+</style>
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><img src="favicon.png" alt="">Sealdrive</a>
+  </header>
+  <main class="card" id="card">
+    <img src="icon.png" alt="" width="56" height="56">
+    <h1 id="title">Opening shared file…</h1>
+    <p class="meta" id="meta">This file is encrypted. It's decrypted here, in your browser.</p>
+    <div class="bar" id="barwrap" hidden><i id="bar"></i></div>
+    <p class="meta" id="progress" hidden></p>
+    <button class="btn" id="go" disabled>Download</button>
+    <p class="hint">The key is in the link after “#”, which your browser never sends to any server. Google only stores the encrypted copy, and Sealdrive has no servers.</p>
+  </main>
+</div>
+<script src="https://cdnjs.cloudflare.com/ajax/libs/tweetnacl/1.0.3/nacl-fast.min.js"
+        integrity="sha512-aLSwsdjU35MF6PERT7Pic3+X6qL7O+Us8hYQl/gjrPoV4JXUNoCF2Ys3/vfJSiBW1QNxz2WTr4tEo5VcOdHt/g=="
+        crossorigin="anonymous" referrerpolicy="no-referrer"></script>
+<script>
+// Share format (engine/internal/share): "SDSHARE1" | 24-byte nonce |
+// [u32 len | secretbox(meta JSON)] | [u32 len | secretbox(<=64 KiB)]...
+// Chunk i uses the nonce with its last 8 bytes XORed with i.
+const API_KEY = "AIzaSyCB4LeuLcoBadR5LUuTzHv4fYCaTFsxa3c";
+const MAGIC = "SDSHARE1";
+const $ = id => document.getElementById(id);
+
+function fail(msg) {
+  $("title").textContent = "Can't open this link";
+  $("meta").textContent = msg;
+  $("meta").classList.add("err");
+  $("barwrap").hidden = true; $("progress").hidden = true; $("go").hidden = true;
+}
+function b64url(s) {
+  s = s.replace(/-/g, "+").replace(/_/g, "/");
+  while (s.length % 4) s += "=";
+  return Uint8Array.from(atob(s), c => c.charCodeAt(0));
+}
+function nonceFor(base, i) {
+  const n = base.slice();
+  let x = BigInt(i);
+  for (let j = 7; j >= 0; j--) { n[16 + j] ^= Number(x & 0xffn); x >>= 8n; }
+  return n;
+}
+function human(n) {
+  const u = ["bytes", "KB", "MB", "GB"]; let i = 0;
+  while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
+  return (i ? n.toFixed(1) : n) + " " + u[i];
+}
+
+async function main() {
+  const frag = location.hash.slice(1);
+  const dot = frag.lastIndexOf(".");
+  if (!frag || dot < 1) return fail("This link is incomplete. Ask for the full link, including the part after “#”.");
+  const fileId = frag.slice(0, dot);
+  let key;
+  try { key = b64url(frag.slice(dot + 1)); } catch { key = null; }
+  if (!key || key.length !== 32 || !/^[A-Za-z0-9_-]+$/.test(fileId)) return fail("This link is damaged.");
+  if (!window.nacl) return fail("Couldn't load the decryption code. Check your connection and reload.");
+
+  const url = "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?alt=media&key=" + API_KEY;
+  let resp;
+  try { resp = await fetch(url, { referrerPolicy: "strict-origin" }); }
+  catch { return fail("Couldn't reach Google Drive. Check your connection and reload."); }
+  if (resp.status === 404 || resp.status === 403) return fail("This link has expired or was turned off by the person who shared it.");
+  if (!resp.ok) return fail("Google Drive returned an error (" + resp.status + "). Try again later.");
+
+  const total = Number(resp.headers.get("content-length")) || 0;
+  const reader = resp.body.getReader();
+  let buf = new Uint8Array(0), got = 0;
+  const take = async (n) => {
+    while (buf.length < n) {
+      const { done, value } = await reader.read();
+      if (done) throw new Error("short");
+      got += value.length;
+      if (total) { $("bar").style.width = Math.min(100, got / total * 100) + "%"; }
+      const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb;
+    }
+    const out = buf.slice(0, n); buf = buf.slice(n); return out;
+  };
+  $("barwrap").hidden = false;
+  try {
+    const head = await take(MAGIC.length + 24);
+    if (new TextDecoder().decode(head.slice(0, MAGIC.length)) !== MAGIC) return fail("This isn't a Sealdrive share.");
+    const base = head.slice(MAGIC.length);
+    const box = async (i) => {
+      const lenB = await take(4);
+      const len = new DataView(lenB.buffer).getUint32(0);
+      if (len > 65536 + 16 + 4096) throw new Error("bad");
+      const opened = nacl.secretbox.open(await take(len), nonceFor(base, i), key);
+      if (!opened) throw new Error("bad");
+      return opened;
+    };
+    const meta = JSON.parse(new TextDecoder().decode(await box(0)));
+    $("title").textContent = meta.name;
+    $("meta").textContent = human(meta.size) + " · decrypting…";
+    const parts = [];
+    let size = 0;
+    for (let i = 1; i <= meta.chunks; i++) { const p = await box(i); parts.push(p); size += p.length; }
+    if (size !== meta.size) throw new Error("bad");
+    $("barwrap").hidden = true;
+    $("meta").textContent = human(meta.size) + " · decrypted and checked";
+    const blob = new Blob(parts);
+    const go = $("go");
+    go.disabled = false;
+    go.onclick = () => {
+      const a = document.createElement("a");
+      a.href = URL.createObjectURL(blob);
+      a.download = meta.name;
+      a.click();
+      setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+    };
+  } catch (e) {
+    fail(e && e.message === "short" ? "The download was cut short. Reload to try again."
+                                    : "This file failed its integrity check, or the key in the link is wrong.");
+  }
+}
+main();
+</script>
+</body>
+</html>
