@@ -64,6 +64,10 @@ type Ops interface {
 	// PruneRevisions deletes every stored version of a file but the
 	// current one.
 	PruneRevisions(ctx context.Context, fileID string) error
+	// Publish lets anyone with the file's ID read it (share links).
+	Publish(ctx context.Context, fileID string) error
+	// Remove deletes a file for good, bin or not (expired share copies).
+	Remove(ctx context.Context, fileID string) error
 }
 
 // OAuthConfig returns the Google OAuth settings for a desktop client.
@@ -203,6 +207,22 @@ func (d *Drive) DeleteForever(ctx context.Context, id string) error {
 	return d.svc.Files.Delete(id).Context(ctx).Do()
 }
 
+// Publish makes a file readable by anyone who has its ID. Used only for
+// share copies, which are encrypted with a key only the link holds.
+func (d *Drive) Publish(ctx context.Context, fileID string) error {
+	_, err := d.svc.Permissions.Create(fileID, &drive.Permission{Type: "anyone", Role: "reader"}).Context(ctx).Do()
+	return err
+}
+
+// Remove deletes a file permanently.
+func (d *Drive) Remove(ctx context.Context, fileID string) error {
+	err := d.svc.Files.Delete(fileID).Context(ctx).Do()
+	if isNotFound(err) {
+		return nil
+	}
+	return err
+}
+
 // PruneRevisions deletes all but the newest stored version of a file.
 func (d *Drive) PruneRevisions(ctx context.Context, fileID string) error {
 	revs, err := d.Revisions(ctx, fileID)
@@ -286,6 +306,10 @@ func (Local) Revisions(context.Context, string) ([]Revision, error) { return nil
 
 // PruneRevisions does nothing locally; there are no versions.
 func (Local) PruneRevisions(context.Context, string) error { return nil }
+
+func (Local) Publish(context.Context, string) error { return nil }
+
+func (Local) Remove(context.Context, string) error { return nil }
 
 // OpenRevision is not supported locally.
 func (Local) OpenRevision(context.Context, string, string) (io.ReadCloser, error) {

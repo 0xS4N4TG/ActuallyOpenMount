@@ -53,6 +53,7 @@ func (e *Engine) startFP(vf *vault.File, st *storage.Stack) error {
 	e.mu.Lock()
 	e.fpStore, e.fpTree, e.fpCancel = s, t, cancel
 	e.mu.Unlock()
+	go e.shareLoop(ctx.Done()) // remove expired share copies
 	go func() {
 		if err := t.SyncAll(ctx); err != nil && ctx.Err() == nil {
 			e.setErr(errors.New("couldn't list the drive: " + err.Error()))

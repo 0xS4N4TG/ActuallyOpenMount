@@ -120,6 +120,27 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 	post("/uploads/resume", func(r *http.Request) (any, error) { e.SetPaused(false); return e.Status(), nil })
 
 	get("/files", func(r *http.Request) (any, error) { return e.List(r.URL.Query().Get("path")) })
+	post("/share", func(r *http.Request) (any, error) {
+		var in struct {
+			Path  string
+			Hours float64
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Hours == 0 {
+			in.Hours = 7 * 24
+		}
+		return e.Share(r.Context(), in.Path, time.Duration(in.Hours*float64(time.Hour)))
+	})
+	get("/shares", func(r *http.Request) (any, error) { return e.Shares() })
+	post("/share/revoke", func(r *http.Request) (any, error) {
+		var in struct{ ID string }
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return m{}, e.RevokeShare(r.Context(), in.ID)
+	})
 	post("/files/delete", func(r *http.Request) (any, error) {
 		var in struct{ Path string }
 		if err := decode(r, &in); err != nil {
