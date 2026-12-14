@@ -338,6 +338,9 @@ func (t *Tree) Update(ctx context.Context, id string, c ItemChange) (*Record, er
 	}
 	switch {
 	case parent == TrashID && cur.Parent != TrashID:
+		if t.opt.Bin == nil {
+			return nil, badRequest{errors.New("this storage provider only supports permanent deletion")}
+		}
 		if err := t.Trash(ctx, id); err != nil {
 			return nil, err
 		}

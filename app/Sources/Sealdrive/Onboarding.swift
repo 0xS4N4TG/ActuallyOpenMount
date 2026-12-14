@@ -16,7 +16,7 @@ struct OnboardingView: View {
             Spacer(minLength: 20)
             if let a = model.account, showsAccount {
                 HStack(spacing: 6) {
-                    Text("Signed in as \(a.email)").foregroundStyle(.secondary)
+                    Text("Signed in as \(a.bucket == nil ? a.email : a.name)").foregroundStyle(.secondary)
                     Button("Use another account") { Task { await model.signOut() } }
                         .buttonStyle(TextLinkStyle())
                 }
@@ -51,6 +51,9 @@ struct OnboardingView: View {
                 Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Try Again") { Task { await model.resume() } }.glassButton(prominent: true)
+                if model.usesCloudflare {
+                    Button("Sign Out") { Task { await model.signOut() } }
+                }
             }
         case .signedOut:
             WelcomeStep()
@@ -58,12 +61,16 @@ struct OnboardingView: View {
             VStack(spacing: 14) {
                 AppLogo(size: 72)
                 Text("Finish signing in in your browser").font(.system(size: 18, weight: .semibold))
-                Text("Google asks you to let Lockling use its own folder in your Drive. Lockling can't see your other files.")
+                Text(model.usesCloudflare
+                     ? "Authorize Lockling in Cloudflare. You’ll choose an R2 bucket when you return."
+                     : "Google asks you to let Lockling use its own folder in your Drive. Lockling can't see your other files.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ProgressView().padding(.top, 4)
                 Button("Cancel") { model.cancelSignIn() }
             }
+        case .pickCloudflareBucket(let accounts):
+            CloudflareBucketStep(accounts: accounts)
         case .createPassword:
             CreatePasswordStep()
         case .showRecoveryKey(let key):
@@ -134,6 +141,64 @@ struct FinderStatusLine: View {
     }
 }
 
+private struct CloudflareBucketStep: View {
+    @EnvironmentObject var model: AppModel
+    let accounts: [CloudflareAccount]
+    @State private var accountID = ""
+    @State private var bucket = ""
+    @State private var buckets: [String] = []
+    @State private var loading = false
+
+    var body: some View {
+        VStack(spacing: 14) {
+            AppLogo(size: 72)
+            Text("Choose an R2 bucket").font(.system(size: 18, weight: .semibold))
+            Picker("Cloudflare account", selection: $accountID) {
+                ForEach(accounts) { Text($0.name).tag($0.id) }
+            }
+            .disabled(model.working)
+            if loading {
+                ProgressView().controlSize(.small)
+            } else if !buckets.isEmpty {
+                Picker("R2 bucket", selection: $bucket) {
+                    if buckets.count > 1 { Text("Select a bucket").tag("") }
+                    ForEach(buckets, id: \.self) { Text($0).tag($0) }
+                }
+                .disabled(model.working)
+            }
+            ErrorLine(text: model.message)
+            Button("Connect Bucket") {
+                guard let account = accounts.first(where: { $0.id == accountID }) else { return }
+                Task { await model.connectCloudflare(account, bucket: bucket) }
+            }
+            .glassButton(prominent: true)
+            .disabled(loading || bucket.isEmpty || model.working)
+            Button("Cancel") { model.cancelSignIn() }.disabled(model.working)
+        }
+        .onAppear { accountID = accounts.first?.id ?? "" }
+        .task(id: accountID) {
+            guard let account = accounts.first(where: { $0.id == accountID }) else { return }
+            loading = true
+            bucket = ""
+            buckets = []
+            model.message = nil
+            do {
+                let names = try await model.cloudflareBuckets(account)
+                guard !Task.isCancelled else { return }
+                buckets = names
+                bucket = names.count == 1 ? names[0] : ""
+                if names.isEmpty {
+                    model.message = "No R2 buckets found. Create a private bucket in Cloudflare, then reconnect."
+                }
+            } catch {
+                guard !Task.isCancelled else { return }
+                model.message = error.localizedDescription
+            }
+            loading = false
+        }
+    }
+}
+
 private struct WelcomeStep: View {
     @EnvironmentObject var model: AppModel
 
@@ -141,7 +206,7 @@ private struct WelcomeStep: View {
         VStack(spacing: 16) {
             AppLogo(size: 88)
             Text("Lockling").font(.system(size: 28, weight: .bold))
-            Text("An encrypted drive in Finder, stored in your own Google Drive. Files are locked on this Mac before they upload, so only you can open them.")
+            Text("An encrypted drive in Finder, stored in your own cloud account. Files are locked on this Mac before they upload, so only you can open them.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             VStack(alignment: .leading, spacing: 8) {
@@ -161,6 +226,13 @@ private struct WelcomeStep: View {
                 .frame(maxWidth: 260)
             }
             .glassButton(prominent: true).controlSize(.large)
+            Button {
+                model.signIn(.cloudflare)
+            } label: {
+                Label("Connect Cloudflare R2", systemImage: "cloud")
+                    .frame(maxWidth: 260)
+            }
+            .glassButton().controlSize(.large)
             ErrorLine(text: model.message)
             Text("Free and open source under the GPL-3.0 licence.").font(.system(size: 11)).foregroundStyle(.secondary)
         }
@@ -263,11 +335,11 @@ private struct CreatePasswordStep: View {
         VStack(alignment: .leading, spacing: 14) {
             AppLogo(size: 56)
             Text("Choose a Lockling password").font(.system(size: 20, weight: .semibold))
-            Text("You type it once on each new Mac to unlock your files. It locks your key before the key is stored in a hidden folder of your Google Drive, so Google can't read it.")
+            Text("You type it once on each new Mac to unlock your files. It locks your key before the key is stored in your cloud storage, so Google can't read it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             Callout(systemImage: "exclamationmark.shield.fill", title: "Pick one you don't use anywhere else",
-                    text: "Anyone with this password and access to your Google account could open your files. Turn on FileVault too: files you open are kept on this Mac unencrypted.")
+                    text: "Anyone with this password and access to your cloud account could open your files. Turn on FileVault too: files you open are kept on this Mac unencrypted.")
             ErrorLine(text: model.message)
             HStack {
                 Spacer()
@@ -336,7 +408,7 @@ struct RecoveryKeyView: View {
     }
 
     private var keyText: String {
-        "Lockling recovery key\n\n\(key)\n\nKeep this somewhere safe. With your Google account it opens your encrypted files.\n"
+        "Lockling recovery key\n\n\(key)\n\nKeep this somewhere safe. With access to your cloud storage it opens your encrypted files.\n"
     }
 
     private func saveToFile() {
@@ -364,7 +436,7 @@ private struct UnlockStep: View {
         VStack(alignment: .leading, spacing: 14) {
             AppLogo(size: 56)
             Text("Unlock Lockling").font(.system(size: 20, weight: .semibold))
-            Text("This Google account already has a Lockling. Type its password to open your files on this Mac.")
+            Text("This storage location already has a Lockling. Type its password to open your files on this Mac.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SecureField("Lockling password", text: $password)
                 .cleanField()

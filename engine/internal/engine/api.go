@@ -12,6 +12,7 @@ import (
 	"time"
 
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fp"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	rfs "github.com/rclone/rclone/fs"
 )
@@ -42,17 +43,64 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		return m{"token": tok, "account": acct}, err
 	})
 	post("/auth/cancel", func(r *http.Request) (any, error) { e.CancelSignIn(); return m{}, nil })
-	post("/session", func(r *http.Request) (any, error) {
-		var in struct{ Token string }
+	post("/auth/cloudflare/start", func(r *http.Request) (any, error) {
+		u, err := e.startR2SignIn()
+		return m{"url": u}, err
+	})
+	post("/auth/cloudflare/accounts", func(r *http.Request) (any, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		defer cancel()
+		accounts, err := e.r2Accounts(ctx)
+		if accounts == nil {
+			accounts = []r2.Account{}
+		}
+		return accounts, err
+	})
+	post("/auth/cloudflare/buckets", func(r *http.Request) (any, error) {
+		var in struct{ Account string }
 		if err := decode(r, &in); err != nil {
 			return nil, err
+		}
+		buckets, err := e.r2Buckets(r.Context(), in.Account)
+		if buckets == nil {
+			buckets = []string{}
+		}
+		return buckets, err
+	})
+	post("/auth/cloudflare/select", func(r *http.Request) (any, error) {
+		var in struct {
+			Account r2.Account
+			Bucket  string
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		token, acct, err := e.selectR2Bucket(r.Context(), in.Account, in.Bucket)
+		return m{"token": token, "account": acct}, err
+	})
+	post("/session", func(r *http.Request) (any, error) {
+		var in struct {
+			Token    string
+			Provider string
+		}
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		if in.Provider == "cloudflare" {
+			acct, err := e.openR2Session(r.Context(), in.Token)
+			return m{"account": acct}, err
 		}
 		acct, err := e.OpenSession(r.Context(), in.Token)
 		return m{"account": acct}, err
 	})
 	get("/session/token", func(r *http.Request) (any, error) {
-		t, gen := e.Token()
-		return m{"token": t, "tokenGen": gen}, nil
+		e.mu.Lock()
+		defer e.mu.Unlock()
+		provider := "google"
+		if e.backend != nil && e.backend.R2 != nil {
+			provider = "cloudflare"
+		}
+		return m{"token": e.token, "tokenGen": e.tokenGen, "provider": provider}, nil
 	})
 	post("/signout", func(r *http.Request) (any, error) { return m{}, e.SignOut() })
 

@@ -490,6 +490,7 @@ type Item struct {
 	MetadataVersion string     `json:"metadataVersion"`
 	Pinned          bool       `json:"pinned"`
 	Trashed         *time.Time `json:"trashed,omitempty"`
+	NoTrash         bool       `json:"noTrash,omitempty"`
 }
 
 // Item returns the record as the extension sees it.

@@ -57,6 +57,18 @@ for v in "$CLIENT_ID" "$CLIENT_SECRET"; do
   fi
 done
 
+# Cloudflare R2 OAuth public client (PKCE). See docs/cloudflare-setup.md.
+if [[ -f "$ROOT/config/cloudflare.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$ROOT/config/cloudflare.env"
+fi
+CLOUDFLARE_APP_ID="${SEALDRIVE_CLOUDFLARE_CLIENT_ID:-}"
+CLOUDFLARE_APP_SCOPES="${SEALDRIVE_CLOUDFLARE_SCOPES:-}"
+if [[ ! "$CLOUDFLARE_APP_ID" =~ ^[A-Za-z0-9._-]*$ || ! "$CLOUDFLARE_APP_SCOPES" =~ ^[A-Za-z0-9._[:blank:]-]*$ ]]; then
+  echo "error: the Cloudflare OAuth client ID or scopes have unexpected characters." >&2
+  exit 1
+fi
+
 echo "==> Making the Xcode project"
 GEN="$ROOT/app/Generated"
 mkdir -p "$GEN"
@@ -64,6 +76,8 @@ sed -e "s|@VERSION@|$VERSION|g" \
     -e "s|@BUILD@|$BUILD_NUMBER|g" \
     -e "s|@CLIENT_ID@|$CLIENT_ID|g" \
     -e "s|@CLIENT_SECRET@|$CLIENT_SECRET|g" \
+    -e "s|@CLOUDFLARE_CLIENT_ID@|$CLOUDFLARE_APP_ID|g" \
+    -e "s|@CLOUDFLARE_SCOPES@|$CLOUDFLARE_APP_SCOPES|g" \
     "$ROOT/app/Info.plist.in" > "$GEN/Info.plist"
 plutil -lint "$GEN/Info.plist" >/dev/null
 (cd "$ROOT/app" && xcodegen generate --quiet)

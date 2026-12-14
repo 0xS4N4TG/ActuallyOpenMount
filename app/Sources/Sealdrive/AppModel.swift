@@ -37,6 +37,8 @@ enum AppConfig {
     static var isConfigured: Bool {
         !clientID.isEmpty && !clientID.contains("REPLACE") && clientID.hasSuffix(".apps.googleusercontent.com")
     }
+    static var cloudflareClientID: String { Bundle.main.object(forInfoDictionaryKey: "SealdriveCloudflareClientID") as? String ?? "" }
+    static var cloudflareScopes: String { Bundle.main.object(forInfoDictionaryKey: "SealdriveCloudflareScopes") as? String ?? "" }
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
 }
 
@@ -47,6 +49,7 @@ final class AppModel: ObservableObject {
         case failed(String)
         case signedOut
         case signingIn
+        case pickCloudflareBucket([CloudflareAccount])
         case checking
         case createPassword
         case showRecoveryKey(String)
@@ -58,7 +61,17 @@ final class AppModel: ObservableObject {
         case ready
     }
 
+    enum StorageProvider: String {
+        case google, cloudflare
+
+        var name: String { self == .cloudflare ? "Cloudflare R2" : "Google Drive" }
+        var keychainItem: String { self == .cloudflare ? Keychain.cloudflareToken : Keychain.googleToken }
+    }
+
     static let shared = AppModel()
+
+    @Published private(set) var storageProvider: StorageProvider = .google
+    var usesCloudflare: Bool { storageProvider == .cloudflare }
 
     @Published var phase: Phase = .starting
     @Published var status = EngineStatus.empty
@@ -81,6 +94,7 @@ final class AppModel: ObservableObject {
     private var lastSample: (time: Date, done: Int64)?
     private var lastItemsRefresh = Date.distantPast
     private var signInTask: Task<Void, Never>?
+    private var signInCancellation: Task<Void, Never>?
 
     var account: Account? { status.account }
 
@@ -121,6 +135,7 @@ final class AppModel: ObservableObject {
             rv.isExcludedFromBackup = true
             try? cacheURL.setResourceValues(rv)
             let cfg = EngineConfig(clientId: AppConfig.clientID, clientSecret: AppConfig.clientSecret,
+                                   cloudflareClientId: AppConfig.cloudflareClientID, cloudflareScopes: AppConfig.cloudflareScopes,
                                    supportDir: support.path, cacheDir: caches.path,
                                    apiToken: engine.apiToken, topFolder: "Sealdrive")
             do {
@@ -141,23 +156,23 @@ final class AppModel: ObservableObject {
         await resume()
     }
 
-    /// Picks up where this Mac left off: saved Google sign-in, then key, then connect.
+    /// Picks up where this Mac left off: saved cloud sign-in, then key, then connect.
     func resume() async {
         if !engine.isRunning { await start(); return }
-        guard AppConfig.isConfigured else {
-            phase = .failed("This build has no Google sign-in set up yet. Add your Google OAuth client ID, then build again (see docs/google-setup.md).")
-            return
-        }
-        guard let token = Keychain.get(Keychain.googleToken) else { phase = .signedOut; return }
+        let r2Token = Keychain.get(Keychain.cloudflareToken)
+        storageProvider = r2Token == nil ? .google : .cloudflare
+        guard let token = r2Token ?? Keychain.get(Keychain.googleToken) else { phase = .signedOut; return }
         phase = .checking
         do {
-            let _: [String: Account?] = try await engine.post("/session", ["token": token])
+            let result: [String: Account?] = try await engine.post("/session",
+                ["token": token, "provider": storageProvider.rawValue])
+            status.account = result["account"] ?? nil
         } catch let e as EngineError where e.kind == "notSignedIn" || e.kind == "badRequest" {
-            Keychain.delete(Keychain.googleToken)
+            Keychain.delete(storageProvider.keychainItem)
             phase = .signedOut
             return
         } catch {
-            phase = .failed("Couldn't reach Google Drive. \(error.localizedDescription)")
+            phase = .failed("Couldn't reach \(storageProvider.name). \(error.localizedDescription)")
             return
         }
         await afterSignIn()
@@ -179,7 +194,7 @@ final class AppModel: ObservableObject {
                     // never delete it: move it aside under a new name and warn.
                     if let kept = Keychain.setAside(Keychain.masterKey(id)) {
                         phase = .unlock
-                        message = "The key saved on this Mac doesn't match the Lockling key in Google Drive. "
+                        message = "The key saved on this Mac doesn't match the Lockling key in \(storageProvider.name). "
                             + "Lockling kept the old key in your login keychain as \"\(kept)\". Don't delete it until your files open."
                         return
                     }
@@ -187,34 +202,82 @@ final class AppModel: ObservableObject {
             }
             phase = .unlock
         } catch {
-            phase = .failed("Couldn't read your Lockling key from Google Drive. \(error.localizedDescription)")
+            phase = .failed("Couldn't read your Lockling key from \(storageProvider.name). \(error.localizedDescription)")
         }
     }
 
     // MARK: Sign in
 
-    func signIn() {
+    func signIn(_ provider: StorageProvider = .google) {
+        if provider == .google && !AppConfig.isConfigured {
+            message = "This build has no Google OAuth client. See docs/google-setup.md."
+            return
+        }
         message = nil
+        storageProvider = provider
         phase = .signingIn
         signInTask = Task {
+            await signInCancellation?.value
+            guard !Task.isCancelled else { return }
             do {
-                let start: [String: String] = try await engine.post("/auth/start")
-                if let s = start["url"], let url = URL(string: s) { NSWorkspace.shared.open(url) }
-                let res: SignInResult = try await engine.post("/auth/wait")
-                Keychain.set(res.token, for: Keychain.googleToken)
-                await afterSignIn()
+                let route = provider == .cloudflare ? "/auth/cloudflare/start" : "/auth/start"
+                let start: [String: String] = try await engine.post(route)
+                try Task.checkCancellation()
+                guard let s = start["url"], let url = URL(string: s), NSWorkspace.shared.open(url) else {
+                    message = "Lockling couldn't open the sign-in page."
+                    cancelSignIn()
+                    return
+                }
+                if provider == .cloudflare {
+                    let accounts: [CloudflareAccount] = try await engine.post("/auth/cloudflare/accounts")
+                    try Task.checkCancellation()
+                    if accounts.isEmpty {
+                        message = "Cloudflare returned no accounts. Authorize an account with R2 access and try again."
+                        cancelSignIn()
+                    } else {
+                        phase = .pickCloudflareBucket(accounts)
+                    }
+                } else {
+                    let result: SignInResult = try await engine.post("/auth/wait")
+                    try Task.checkCancellation()
+                    await finishSignIn(result)
+                }
             } catch {
-                if phase == .signingIn {
+                if !Task.isCancelled && phase == .signingIn {
                     message = (error as? EngineError)?.message ?? error.localizedDescription
-                    phase = .signedOut
+                    cancelSignIn()
                 }
             }
         }
     }
 
+    func cloudflareBuckets(_ account: CloudflareAccount) async throws -> [String] {
+        try await engine.post("/auth/cloudflare/buckets", ["account": account.id])
+    }
+
+    func connectCloudflare(_ account: CloudflareAccount, bucket: String) async {
+        guard !working else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            let result: SignInResult = try await engine.post("/auth/cloudflare/select",
+                ["account": ["id": account.id, "name": account.name], "bucket": bucket])
+            await finishSignIn(result)
+        } catch {
+            message = (error as? EngineError)?.message ?? error.localizedDescription
+        }
+    }
+
+    private func finishSignIn(_ result: SignInResult) async {
+        Keychain.set(result.token, for: storageProvider.keychainItem)
+        status.account = result.account
+        await afterSignIn()
+    }
+
     func cancelSignIn() {
-        Task { _ = try? await engine.post("/auth/cancel") as Empty }
         signInTask?.cancel()
+        signInCancellation = Task { _ = try? await engine.post("/auth/cancel") as Empty }
         phase = .signedOut
     }
 
@@ -233,7 +296,7 @@ final class AppModel: ObservableObject {
         } catch {
             // Signed out on this Mac anyway; the engine may already be stopped.
         }
-        Keychain.delete(Keychain.googleToken)
+        Keychain.delete(storageProvider.keychainItem)
         if let id = status.vaultId { Keychain.delete(Keychain.masterKey(id)) }
         // The Finder location goes too; its downloaded copies are removed
         // with it (PRD 6.10).
@@ -242,6 +305,8 @@ final class AppModel: ObservableObject {
         itemCount = nil
         rootItems = []
         browsePath = ""
+        status = .empty
+        tab = .drive
         phase = .signedOut
     }
 
@@ -641,11 +706,13 @@ final class AppModel: ObservableObject {
 
     private func poll() async {
         guard engine.isRunning, let s = try? await engine.get("/status") as EngineStatus else { return }
-        // The engine refreshes the Google token as it goes; keep the newest copy.
+        // Keep refreshed cloud credentials in the Keychain.
         if s.signedIn && s.tokenGen != lastTokenGen {
             if let r = try? await engine.get("/session/token") as [String: AnyCodable],
-               let tok = r["token"]?.string, !tok.isEmpty {
-                Keychain.set(tok, for: Keychain.googleToken)
+               let tok = r["token"]?.string, !tok.isEmpty,
+               r["provider"]?.string == storageProvider.rawValue,
+               phase != .signedOut {
+                Keychain.set(tok, for: storageProvider.keychainItem)
                 lastTokenGen = s.tokenGen
             }
         }

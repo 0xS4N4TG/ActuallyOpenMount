@@ -10,7 +10,7 @@ This page explains the design and, just as important, its limits.
 | **Password** | Chosen by you, at least 12 characters, and scored with [zxcvbn](https://github.com/trustelem/zxcvbn): it must need an estimated 10¹⁰ guesses or more (zxcvbn score 4). Your Google name and email, and words like "sealdrive", "google" and "drive", count as known to an attacker. | Only in your head. |
 | **Recovery key** | 20 random bytes shown as 32 characters in 8 groups of 4 (Crockford base32: no I, L, O or U; `O`→`0`, `I`/`L`→`1` accepted). | Wherever you saved it. Shown once. |
 
-`vault.json` sits in Google Drive's hidden app folder and holds:
+`vault.json` sits in Google Drive's hidden app folder or in `Sealdrive/.appdata/` in the selected R2 bucket. It holds:
 
 - the master key locked with your **password**: Argon2id (random 16-byte
   salt, 4 lanes), then AES-256-GCM. The cost is measured on the Mac where you
@@ -23,7 +23,7 @@ This page explains the design and, just as important, its limits.
   read from Drive are capped (at most 10 passes, 2 GiB, 16 lanes) so a
   damaged or crafted file can't hang the app;
 - the master key locked with your **recovery key**: HKDF-SHA256 (salted with
-  your Google account's Drive ID) then AES-256-GCM;
+  your Google account's Drive ID or the R2 account and bucket identity) then AES-256-GCM;
 - a 16-byte key check, so a wrong key is caught before the drive connects.
 
 Next to the encrypted data, `Sealdrive/sealdrive.json` holds the vault ID and
@@ -31,13 +31,13 @@ nothing secret. If `vault.json` goes missing or is replaced, the app notices
 that it doesn't match the files and stops, instead of making a new key over
 existing files.
 
-**Changing your password or recovery key** writes a new `vault.json` and
-deletes the earlier versions Google Drive keeps of it, so the old password
+**Changing your password or recovery key** replaces `vault.json`. On Google Drive, Lockling
+also deletes the earlier versions of that object, so the old password
 and old recovery key stop working. The master key itself stays the same: if
 you think the master key itself leaked, changing the password doesn't help.
 That needs a full re-encrypt, which isn't built yet.
 
-On a new Mac you sign in with Google, the app reads `vault.json`, and your
+On a new Mac you sign in to the same provider and storage location. The app reads `vault.json`, and your
 password unlocks the master key. Forgot the password? The recovery key
 unlocks it and you set a new password. Lose both and nobody can open your
 files, including the author of this app.
@@ -59,26 +59,26 @@ OpenMount says it uses AES-256. Lockling keeps rclone's tested format instead
 of inventing a new one. XSalsa20-Poly1305 is a modern authenticated cipher
 with a 256-bit key; the difference doesn't make your files weaker.
 
-## What Google can and can't see
+## What your storage provider can see
 
-Google **can't** see: file contents, file names, folder names.
+Your storage provider cannot read file contents, file names, folder names.
 
-Google **can** see:
+Your storage provider can see:
 
 - how many files and folders you have and how they're nested;
 - each file's size, rounded up a little;
 - when files are added or changed;
 - that you use Lockling (the folder is called `Sealdrive`).
 
-Anyone who controls your Google account can delete or corrupt your encrypted
-files, but can't read them. A changed block inside a file fails its check and
+Anyone with write access to your cloud storage can delete or corrupt your encrypted
+files. Reading the files requires the encryption key. A changed block inside a file fails its check and
 won't open.
 
 ## Swapped, rolled-back and deleted files
 
 rclone crypt checks each 64 KiB block, but on its own doesn't tie a file's
 contents to its name or version. So Lockling keeps a **signed list of your
-files** (the manifest) in Google Drive's hidden app folder:
+files** (the manifest) next to `vault.json`:
 
 - Every encrypted file starts with a 24-byte random nonce, and every block
   of the file is bound to it. The manifest records each file's nonce and
@@ -86,8 +86,8 @@ files** (the manifest) in Google Drive's hidden app folder:
   nonce before handing over any data. A file swapped with another, or put
   back to an older version, has a different nonce and is refused.
 - The manifest is split into 16 parts named by their SHA-256, plus an index
-  signed with HMAC-SHA256 under a key derived from the master key. Google
-  can't make a valid index without your key.
+  signed with HMAC-SHA256 under a key derived from the master key. Creating
+  a valid index requires your key.
 - Each index has a sequence number. Every Mac remembers the highest one it
   has seen (in `~/Library/Application Support/Sealdrive/`), so an older
   index put back in Drive is refused, and the drive stays ejected.

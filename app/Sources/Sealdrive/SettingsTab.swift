@@ -19,19 +19,23 @@ struct SettingsTab: View {
                     Text("Settings")
                         .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.primary)
-                    Text("Manage your Google Drive account, encryption keys, and Finder integration.")
+                    Text("Manage your storage account, encryption keys, and Finder integration.")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                 }
 
                 // Account card
                 settingsCard(title: "Account") {
-                    settingsRow("Google account", value: model.account?.email ?? "—")
+                    if model.usesCloudflare {
+                        settingsRow("Cloudflare R2 bucket", value: model.account?.bucket ?? "—")
+                    } else {
+                        settingsRow("Google account", value: model.account?.email ?? "—")
+                    }
                     if let a = model.account, !a.name.isEmpty {
                         Hairline()
                         settingsRow("Name", value: a.name)
                     }
-                    if let a = model.account {
+                    if let a = model.account, !model.usesCloudflare {
                         Hairline()
                         settingsRow(
                             "Google Drive used",
@@ -56,7 +60,7 @@ struct SettingsTab: View {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Password").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
-                            Text("Encrypts your master key in Google Drive").font(.system(size: 11)).foregroundStyle(.secondary)
+                            Text("Encrypts your master key in \(model.storageProvider.name)").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         GlassPillButton(title: "Change Password…") { showPassword = true }
@@ -150,7 +154,7 @@ struct SettingsTab: View {
                 // About card
                 settingsCard(
                     title: "About",
-                    footer: "Lockling encrypts your files on this Mac with rclone's crypt format and stores them in your own Google Drive."
+                    footer: "Lockling encrypts your files on this Mac with rclone's crypt format and stores them in \(model.storageProvider.name)."
                 ) {
                     settingsRow("Version", value: AppConfig.version)
                     Hairline()
@@ -188,19 +192,19 @@ struct SettingsTab: View {
             Button("Free Up Space") { Task { await model.freeUpSpace() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The downloaded copies of files you opened are removed from this Mac. They stay in Finder and in Google Drive, and download again when you open them. Files you keep on this Mac stay.")
+            Text("The downloaded copies of files you opened are removed from this Mac. They stay in Finder and in \(model.storageProvider.name), and download again when you open them. Files you keep on this Mac stay.")
         }
         .alert("Remove Lockling from Finder?", isPresented: $confirmRemove) {
             Button("Remove", role: .destructive) { Task { await model.removeFromFinder() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Lockling leaves Finder's sidebar and its copies on this Mac are removed. Your files stay in Google Drive. Add it back from here at any time.")
+            Text("Lockling leaves Finder's sidebar and its copies on this Mac are removed. Your files stay in \(model.storageProvider.name). Add it back from here at any time.")
         }
         .alert("Sign out of Lockling?", isPresented: $confirmSignOut) {
             Button("Sign Out", role: .destructive) { Task { await model.signOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Lockling leaves Finder and this Mac forgets your key. Your files stay safe in Google Drive. To sign back in you need your password or recovery key.")
+            Text("Lockling leaves Finder and this Mac forgets your key. Your files stay safe in \(model.storageProvider.name). To sign back in you need your password or recovery key.")
         }
     }
 
