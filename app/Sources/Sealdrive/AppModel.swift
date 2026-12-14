@@ -1,4 +1,5 @@
 import AppKit
+import Combine
 import ServiceManagement
 import SwiftUI
 
@@ -25,11 +26,8 @@ struct DropFile: Identifiable, Equatable {
 }
 
 enum Prefs {
-    static let mountPoint = "mountPoint"     // "" = ~/Sealdrive
-    static let cacheSize = "cacheSize"       // e.g. "10G"
-    static var defaultMountPoint: String {
-        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Sealdrive").path
-    }
+    /// Set once Finder has been opened at the drive after it was turned on.
+    static let openedFinder = "openedFinder"
 }
 
 enum AppConfig {
@@ -54,6 +52,9 @@ final class AppModel: ObservableObject {
         case showRecoveryKey(String)
         case unlock
         case recover
+        /// Onboarding step 4: the person turns Sealdrive on in System
+        /// Settings (PRD 4, first run).
+        case turnOnFinder
         case ready
     }
 
@@ -71,6 +72,8 @@ final class AppModel: ObservableObject {
     @Published var tab: WindowTab = .drive
 
     let engine = EngineClient()
+    let finder = FinderDomain()
+    private var finderSink: AnyCancellable?
     private var lastTokenGen = -1
     private var pollTask: Task<Void, Never>?
     private var lastSample: (time: Date, done: Int64)?
@@ -78,10 +81,16 @@ final class AppModel: ObservableObject {
     private var signInTask: Task<Void, Never>?
 
     var account: Account? { status.account }
-    var mountURL: URL? {
-        guard status.mounted, let p = status.mountPoint, !p.isEmpty else { return nil }
-        return URL(fileURLWithPath: p, isDirectory: true)
+
+    init() {
+        // Views watch the model; pass the Finder location's changes on.
+        finderSink = finder.objectWillChange.sink { [weak self] _ in
+            DispatchQueue.main.async { self?.finderChanged() }
+        }
     }
+
+    /// The Finder location's root, when Sealdrive is on in System Settings.
+    var finderURL: URL? { finder.state == .on ? finder.rootURL : nil }
 
     // MARK: Start-up
 
@@ -97,12 +106,13 @@ final class AppModel: ObservableObject {
             }
         }
         if !engine.isRunning {
+            LegacyMount.cleanUp()
             let fm = FileManager.default
             let support = fm.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0].appendingPathComponent("Sealdrive")
             let caches = fm.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("Sealdrive")
             try? fm.createDirectory(at: support, withIntermediateDirectories: true)
             try? fm.createDirectory(at: caches, withIntermediateDirectories: true)
-            // Opened files are cached here decrypted. Keep them out of backups.
+            // Files are staged here decrypted while they move. Keep them out of backups.
             var cacheURL = caches
             var rv = URLResourceValues()
             rv.isExcludedFromBackup = true
@@ -215,6 +225,10 @@ final class AppModel: ObservableObject {
         }
         Keychain.delete(Keychain.googleToken)
         if let id = status.vaultId { Keychain.delete(Keychain.masterKey(id)) }
+        // The Finder location goes too; its downloaded copies are removed
+        // with it (PRD 6.10).
+        await finder.remove()
+        UserDefaults.standard.removeObject(forKey: Prefs.openedFinder)
         itemCount = nil
         phase = .signedOut
     }
@@ -286,19 +300,55 @@ final class AppModel: ObservableObject {
             guard let k = try? currentMasterKey() else { phase = .unlock; return }
             key = k
         }
-        let d = UserDefaults.standard
         await run {
+            // The engine cache only stages files on their way to and from
+            // Finder now (PRD 6.7), so it stays small.
             let s: EngineStatus = try await self.engine.post("/drive/connect", [
                 "masterKey": key,
-                "mountPoint": d.string(forKey: Prefs.mountPoint) ?? "",
-                "cacheMaxSize": d.string(forKey: Prefs.cacheSize) ?? "10G",
+                "cacheMaxSize": "2G",
             ])
             self.status = s
-            self.phase = .ready
+            await self.setUpFinder()
             await self.refreshItems(force: true)
         }
-        if phase != .ready && phase != .unlock {
+        if phase != .ready && phase != .unlock && phase != .turnOnFinder {
             phase = .ready // signed in and unlocked; the Drive tab shows the error and a Connect button
+        }
+    }
+
+    /// Adds the Finder location for this vault and, until the person has
+    /// turned it on in System Settings, shows that step.
+    func setUpFinder() async {
+        guard let id = status.vaultId else { return }
+        await finder.ensure(vaultID: id, port: engine.port, token: engine.apiToken)
+        phase = finder.state == .on ? .ready : .turnOnFinder
+        finderChanged()
+    }
+
+    /// Settings / Drive tab: adds the Finder location again after it was
+    /// removed or failed.
+    func addToFinder() async {
+        working = true
+        defer { working = false }
+        await setUpFinder()
+        if case .failed(let m) = finder.state { message = m }
+    }
+
+    /// Takes Sealdrive out of Finder (Settings). Connect or Add to Finder
+    /// brings it back.
+    func removeFromFinder() async {
+        await finder.remove()
+        UserDefaults.standard.removeObject(forKey: Prefs.openedFinder)
+    }
+
+    private func finderChanged() {
+        objectWillChange.send()
+        guard finder.state == .on else { return }
+        if phase == .turnOnFinder { phase = .ready }
+        // First time on: open Finder at the drive (PRD 4, first run step 5).
+        if phase == .ready, let url = finder.rootURL, !UserDefaults.standard.bool(forKey: Prefs.openedFinder) {
+            UserDefaults.standard.set(true, forKey: Prefs.openedFinder)
+            NSWorkspace.shared.open(url)
         }
     }
 
@@ -317,22 +367,18 @@ final class AppModel: ObservableObject {
         }
     }
 
-    /// Deletes the decrypted copies kept on this Mac. The engine only does
-    /// this with the drive ejected, so eject, clear, and connect again.
-    func removeDownloadedCopies() async {
-        if status.isUploading {
-            message = "Some files are still uploading. Wait for them to finish first."
-            return
+    /// Settings "Free up space now" (PRD 6.7): removes the downloaded copy
+    /// of every opened file that isn't kept on this Mac. They stay in
+    /// Finder and download again when opened.
+    func freeUpSpace() async {
+        working = true
+        message = nil
+        defer { working = false }
+        let left = await finder.freeUpSpace()
+        if left > 0 {
+            message = left == 1 ? "1 file is open or still uploading, so its copy stayed on this Mac."
+                : "\(left) files are open or still uploading, so their copies stayed on this Mac."
         }
-        let wasConnected = status.connected
-        if wasConnected { await eject() }
-        if message != nil { return } // eject failed; leave things as they are
-        await run {
-            let _: Empty = try await self.engine.post("/cache/clear")
-        }
-        let clearError = message
-        if wasConnected { await connect() }
-        if message == nil { message = clearError }
     }
 
     /// True when Drive holds files that don't match Sealdrive's signed list,
@@ -400,34 +446,59 @@ final class AppModel: ObservableObject {
 
     func offline() async throws -> [String] { try await engine.list("/offline") }
 
+    /// "Keep on This Mac" (PRD 6.6): the same state as Finder's Keep
+    /// Downloaded. The engine marks the item pinned, Finder is told, and a
+    /// kept item is downloaded now.
     func setOffline(_ path: String, keep: Bool) async throws {
         let _: Empty = try await engine.post("/offline", ["path": path, "keep": keep])
+        finder.signal()
+        if keep, let item = try? await engine.get("/fp/lookup", query: ["path": path]) as FinderItem {
+            await finder.download(itemID: item.id)
+        }
     }
 
-    func url(for path: String) -> URL? {
-        guard let base = mountURL else { return nil }
-        return path.isEmpty ? base : base.appendingPathComponent(path)
+    /// Where Finder shows a file or folder of the drive.
+    func url(for path: String) async -> URL? {
+        if path.isEmpty { return finderURL }
+        guard finder.state == .on,
+              let item = try? await engine.get("/fp/lookup", query: ["path": path]) as FinderItem else { return nil }
+        return await finder.url(forItemID: item.id)
     }
 
     func open(_ path: String) {
-        guard let u = url(for: path) else { return }
-        NSWorkspace.shared.open(u)
+        Task {
+            guard let u = await url(for: path) else { finderMissing(); return }
+            NSWorkspace.shared.open(u)
+        }
     }
 
     func reveal(_ path: String) {
-        guard let u = url(for: path) else { return }
-        if path.isEmpty { NSWorkspace.shared.open(u) } else { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+        Task {
+            guard let u = await url(for: path) else { finderMissing(); return }
+            if path.isEmpty { NSWorkspace.shared.open(u) } else { NSWorkspace.shared.activateFileViewerSelecting([u]) }
+        }
     }
 
     func openDrive() {
-        if let u = mountURL { NSWorkspace.shared.open(u) }
+        if let u = finderURL { NSWorkspace.shared.open(u) } else { finderMissing() }
+    }
+
+    private func finderMissing() {
+        if finder.state == .on {
+            message = "Finder hasn't shown that item yet. Try again in a moment."
+        } else {
+            tab = .settings
+            message = "Turn Sealdrive on in Finder first (Settings, Finder)."
+        }
     }
 
     // MARK: Drops
 
+    /// Files dropped on the menu bar icon or the drop area are copied into
+    /// the Finder location, which uploads them like any other new file.
     func handleDrop(_ urls: [URL]) {
-        guard let base = mountURL else {
-            message = "Connect the drive first, then drop your files again."
+        guard let base = finderURL else {
+            message = "Turn Sealdrive on in Finder first, then drop your files again."
             return
         }
         for src in urls where src.isFileURL {
@@ -505,7 +576,9 @@ final class AppModel: ObservableObject {
         }
         updateRate(s)
         status = s
+        finder.engineAnchor(s.fpAnchor)
         await refreshItems(force: false)
+        await finder.measure()
     }
 
     private func updateRate(_ s: EngineStatus) {
@@ -531,7 +604,7 @@ final class AppModel: ObservableObject {
 
     var driveSummary: String {
         let items = itemCount.map(Fmt.items) ?? "—"
-        return "\(items) · \(Fmt.bytes(status.onMacBytes)) on Mac"
+        return "\(items) · \(Fmt.bytes(finder.onMacBytes)) on this Mac"
     }
 
     var uploadHeadline: String {

@@ -114,7 +114,8 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             // NSFileProviderItemFields has no content-policy field in the
             // SDK, so log whatever the item now says, plus any field bits
             // the SDK doesn't name, to see how Keep Downloaded arrives.
-            if #available(macOS 13.0, *), let p = item.contentPolicy {
+            let policy: NSFileProviderContentPolicy? = item.contentPolicy
+            if let p = policy {
                 engine.log("CHECK 3  \(item.filename) arrives with contentPolicy \(p.rawValue) (\(name(p)))")
             }
             do {
@@ -141,7 +142,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
     }
 
     private func tempURL() throws -> URL {
-        let dir = try NSFileProviderManager(for: domain)?.temporaryDirectory() ?? FileManager.default.temporaryDirectory
+        let dir = try NSFileProviderManager(for: domain)?.temporaryDirectoryURL() ?? FileManager.default.temporaryDirectory
         return dir.appendingPathComponent(UUID().uuidString)
     }
 

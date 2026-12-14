@@ -57,16 +57,15 @@ struct DriveTab: View {
                 }
                 Text(s.connected ? model.driveSummary : "Connect to show the drive in Finder.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
-                if let p = s.mountPoint, s.connected {
-                    Text((p as NSString).abbreviatingWithTildeInPath)
-                        .font(.system(size: 11, design: .monospaced)).foregroundStyle(.secondary)
-                }
+                if s.connected { FinderStatusLine() }
             }
             Spacer()
             VStack(alignment: .trailing, spacing: 8) {
-                if s.connected {
-                    Button("Show in Finder") { model.openDrive() }
-                    Button("Eject") { Task { await model.eject() } }.disabled(model.working)
+                if s.connected && model.finder.state == .on {
+                    Button("Open in Finder") { model.openDrive() }
+                } else if s.connected {
+                    Button("Turn On in Finder") { Task { await model.addToFinder() } }
+                        .buttonStyle(.borderedProminent).disabled(model.working)
                 } else {
                     Button("Connect") { Task { await model.connect() } }
                         .buttonStyle(.borderedProminent).disabled(model.working)

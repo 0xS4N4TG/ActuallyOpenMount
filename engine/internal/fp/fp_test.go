@@ -557,3 +557,20 @@ func (e *env) idOf(p string) string {
 	}
 	return r.ID
 }
+
+func TestLookupListsTheWay(t *testing.T) {
+	e := newEnv(t)
+	e.writeCloud("a/b/c.txt", []byte("hello"))
+	var it Item
+	code, _, body := e.do("GET", "/fp/lookup", url.Values{"path": {"a/b/c.txt"}}, nil, nil, &it)
+	if code != 200 || it.Name != "c.txt" || it.Dir {
+		t.Fatalf("lookup: %d %s", code, body)
+	}
+	if code, _, _ := e.do("GET", "/fp/lookup", url.Values{"path": {"a/nope"}}, nil, nil, nil); code != 404 {
+		t.Fatalf("missing path: %d", code)
+	}
+	var root Item
+	if code, _, _ := e.do("GET", "/fp/lookup", url.Values{"path": {""}}, nil, nil, &root); code != 200 || root.ID != RootID {
+		t.Fatalf("root: %d %+v", code, root)
+	}
+}

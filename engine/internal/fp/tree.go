@@ -4,6 +4,7 @@ import (
 	"context"
 	"errors"
 	"path"
+	"strings"
 	"sync"
 	"time"
 
@@ -394,4 +395,29 @@ func (t *Tree) Path(id string) (string, error) {
 		return "", ErrNoSuchItem
 	}
 	return r.Path, nil
+}
+
+// Lookup returns the record at a decrypted path, listing the folders on
+// the way that the store hasn't seen yet.
+func (t *Tree) Lookup(ctx context.Context, p string) (*Record, error) {
+	p = strings.Trim(path.Clean("/"+p), "/")
+	if r, err := t.S.ByPath(p); err == nil {
+		return r, nil
+	}
+	cur := RootID
+	walked := ""
+	for _, part := range strings.Split(p, "/") {
+		if !t.Listed(cur) {
+			if err := t.SyncIDs(ctx, cur); err != nil {
+				return nil, err
+			}
+		}
+		walked = path.Join(walked, part)
+		r, err := t.S.ByPath(walked)
+		if err != nil {
+			return nil, err
+		}
+		cur = r.ID
+	}
+	return t.S.ByPath(p)
 }

@@ -29,6 +29,7 @@ func Handler(tree func() (*Tree, error), classify Classifier) http.Handler {
 	h := &handler{tree: tree, classify: classify}
 	mux := http.NewServeMux()
 	mux.HandleFunc("GET /fp/item", h.item)
+	mux.HandleFunc("GET /fp/lookup", h.lookup)
 	mux.HandleFunc("GET /fp/children", h.children)
 	mux.HandleFunc("GET /fp/workingset", h.workingSet)
 	mux.HandleFunc("GET /fp/changes", h.changes)
@@ -104,6 +105,21 @@ func (h *handler) item(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	rec, err := t.S.Get(r.URL.Query().Get("id"))
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	ok(w, rec.Item())
+}
+
+// lookup finds the item at a decrypted path, for the app's Open and Show
+// in Finder. The parent folders are listed on the way if needed.
+func (h *handler) lookup(w http.ResponseWriter, r *http.Request) {
+	t := h.open(w)
+	if t == nil {
+		return
+	}
+	rec, err := t.Lookup(r.Context(), r.URL.Query().Get("path"))
 	if err != nil {
 		h.fail(w, err)
 		return

@@ -90,6 +90,7 @@ struct MenuBarView: View {
         case .signingIn: return "Finish signing in to Google in your browser."
         case .failed(let m): return m
         case .unlock, .recover: return "Unlock Sealdrive on this Mac to see your files."
+        case .turnOnFinder: return "Turn on Sealdrive in System Settings to see it in Finder."
         default: return "Sign in with Google to set up your encrypted drive."
         }
     }

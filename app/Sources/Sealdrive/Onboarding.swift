@@ -71,9 +71,62 @@ struct OnboardingView: View {
             UnlockStep()
         case .recover:
             RecoverStep()
+        case .turnOnFinder:
+            TurnOnFinderStep()
         case .ready:
             EmptyView()
         }
+    }
+}
+
+/// Onboarding step 4 (PRD 4): macOS asks the person to allow Sealdrive's
+/// Finder location once, in System Settings. The status below updates
+/// live, and the next step opens by itself when it turns on.
+private struct TurnOnFinderStep: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        VStack(spacing: 16) {
+            AppLogo(size: 72)
+            Text("Turn on Sealdrive in Finder").font(.system(size: 20, weight: .semibold))
+            Text("macOS asks you to allow Sealdrive once. Open System Settings, find Sealdrive under File Providers, and switch it on.")
+                .multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Text("Your drive then shows under Locations in Finder's sidebar. Files take no space until you open them.")
+                .font(.system(size: 12)).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("Open System Settings") { model.finder.openSystemSettings() }
+                .buttonStyle(.borderedProminent).controlSize(.large)
+            FinderStatusLine()
+            ErrorLine(text: model.message)
+        }
+    }
+}
+
+/// One line on whether Sealdrive is on in Finder, shared by onboarding,
+/// the Drive tab and Settings.
+struct FinderStatusLine: View {
+    @EnvironmentObject var model: AppModel
+
+    var body: some View {
+        HStack(spacing: 6) {
+            switch model.finder.state {
+            case .on:
+                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Text("On in Finder")
+            case .off:
+                ProgressView().controlSize(.small)
+                Text("Waiting for you to turn it on…")
+            case .none:
+                Image(systemName: "circle.dashed").foregroundStyle(.secondary)
+                Text("Not in Finder")
+            case .failed(let m):
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Text(m).fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(.secondary)
     }
 }
 

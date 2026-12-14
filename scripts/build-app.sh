@@ -1,27 +1,37 @@
 #!/usr/bin/env bash
-# Builds Sealdrive.app and Sealdrive.dmg on a Mac.
+# Builds Sealdrive.app (with its Finder extension) and Sealdrive.dmg on a Mac.
 #
-#   scripts/build-app.sh            universal build (Apple silicon + Intel)
-#   NATIVE=1 scripts/build-app.sh   this Mac's architecture only (faster)
+#   scripts/build-app.sh                 universal build (Apple silicon + Intel)
+#   NATIVE=1 scripts/build-app.sh        this Mac's architecture only (faster)
 #   VERSION=0.2.0 scripts/build-app.sh
 #   SIGN_IDENTITY="Sealdrive Local" scripts/build-app.sh
-#                                   sign with one self-signed certificate so
-#                                   keychain prompts stop after a rebuild
+#                                        sign with one self-signed certificate so
+#                                        keychain prompts stop after a rebuild
+#   scripts/build-app.sh --project-only  only make app/Sealdrive.xcodeproj
 #
-# A universal build needs full Xcode. With only the command line tools the
-# script builds for this Mac's architecture instead.
-#
-# Needs: Xcode command line tools (swift, codesign, iconutil, hdiutil) and Go 1.26+.
+# Needs: full Xcode (the Finder extension is an Xcode target), XcodeGen
+# (brew install xcodegen) and Go 1.26+.
 # The app is ad-hoc signed and not notarized. See docs/install.md.
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.0}"
+VERSION="${VERSION:-0.2.0}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 OUT="$ROOT/build"
+PROJECT_ONLY=0
+[[ "${1:-}" == "--project-only" ]] && PROJECT_ONLY=1
 
 if [[ "$(uname)" != "Darwin" ]]; then
   echo "error: build the app on a Mac." >&2
+  exit 1
+fi
+if ! command -v xcodegen >/dev/null 2>&1; then
+  echo "error: XcodeGen is missing. Install it with: brew install xcodegen" >&2
+  exit 1
+fi
+if ! xcodebuild -version >/dev/null 2>&1; then
+  echo "error: full Xcode is needed (the Finder extension is an Xcode target)." >&2
+  echo "       Install Xcode from the App Store, then: sudo xcode-select -s /Applications/Xcode.app" >&2
   exit 1
 fi
 
@@ -45,22 +55,32 @@ for v in "$CLIENT_ID" "$CLIENT_SECRET"; do
   fi
 done
 
+echo "==> Making the Xcode project"
+GEN="$ROOT/app/Generated"
+mkdir -p "$GEN"
+sed -e "s|@VERSION@|$VERSION|g" \
+    -e "s|@BUILD@|$BUILD_NUMBER|g" \
+    -e "s|@CLIENT_ID@|$CLIENT_ID|g" \
+    -e "s|@CLIENT_SECRET@|$CLIENT_SECRET|g" \
+    "$ROOT/app/Info.plist.in" > "$GEN/Info.plist"
+plutil -lint "$GEN/Info.plist" >/dev/null
+(cd "$ROOT/app" && xcodegen generate --quiet)
+if [[ "$PROJECT_ONLY" == "1" ]]; then
+  echo "Made app/Sealdrive.xcodeproj. Build the engine into the app with this script before running it."
+  exit 0
+fi
+
 rm -rf "$OUT"
 mkdir -p "$OUT"
-
-if [[ "${NATIVE:-0}" != "1" ]] && ! xcodebuild -version >/dev/null 2>&1; then
-  echo "note: full Xcode not found, so building for this Mac only (NATIVE=1)." >&2
-  NATIVE=1
-fi
 SIGN_IDENTITY="${SIGN_IDENTITY:--}"
 
 echo "==> Building the engine (Go)"
 if [[ "${NATIVE:-0}" == "1" ]]; then
   GOARCHES=("$(go env GOARCH)")
-  SWIFT_ARCHS=()
+  XC_ARCHS="$(uname -m)"
 else
   GOARCHES=(arm64 amd64)
-  SWIFT_ARCHS=(--arch arm64 --arch x86_64)
+  XC_ARCHS="arm64 x86_64"
 fi
 ENGINES=()
 for arch in "${GOARCHES[@]}"; do
@@ -71,22 +91,23 @@ for arch in "${GOARCHES[@]}"; do
 done
 lipo -create -output "$OUT/sealdrive-engine" "${ENGINES[@]}"
 
-echo "==> Building the app (Swift)"
-(cd "$ROOT/app" && swift build -c release ${SWIFT_ARCHS[@]+"${SWIFT_ARCHS[@]}"})
-BIN_DIR="$(cd "$ROOT/app" && swift build -c release ${SWIFT_ARCHS[@]+"${SWIFT_ARCHS[@]}"} --show-bin-path)"
+echo "==> Building the app and Finder extension (Xcode)"
+xcodebuild -project "$ROOT/app/Sealdrive.xcodeproj" -scheme Sealdrive -configuration Release \
+  -derivedDataPath "$OUT/DerivedData" \
+  ARCHS="$XC_ARCHS" ONLY_ACTIVE_ARCH=NO \
+  MARKETING_VERSION="$VERSION" CURRENT_PROJECT_VERSION="$BUILD_NUMBER" \
+  CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
+  -quiet build
 
 APP="$OUT/Sealdrive.app"
-mkdir -p "$APP/Contents/MacOS" "$APP/Contents/Resources"
-cp "$BIN_DIR/Sealdrive" "$APP/Contents/MacOS/Sealdrive"
+cp -R "$OUT/DerivedData/Build/Products/Release/Sealdrive.app" "$APP"
+APPEX="$APP/Contents/PlugIns/SealdriveFileProvider.appex"
+if [[ ! -d "$APPEX" ]]; then
+  echo "error: the Finder extension is missing from the built app." >&2
+  exit 1
+fi
 cp "$OUT/sealdrive-engine" "$APP/Contents/MacOS/sealdrive-engine"
 chmod 755 "$APP/Contents/MacOS/"*
-
-sed -e "s|@VERSION@|$VERSION|g" \
-    -e "s|@BUILD@|$BUILD_NUMBER|g" \
-    -e "s|@CLIENT_ID@|$CLIENT_ID|g" \
-    -e "s|@CLIENT_SECRET@|$CLIENT_SECRET|g" \
-    "$ROOT/app/Info.plist.in" > "$APP/Contents/Info.plist"
-plutil -lint "$APP/Contents/Info.plist" >/dev/null
 
 echo "==> Making the icon"
 ICONSET="$OUT/AppIcon.iconset"
@@ -98,8 +119,11 @@ done
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 echo "==> Signing (ad-hoc, not notarized)"
+# Inside out: the extension keeps its sandbox entitlements, then the
+# engine, then the app itself (adding the engine and icon changed it).
+codesign --force --sign "$SIGN_IDENTITY" --entitlements "$GEN/SealdriveFileProvider.entitlements" "$APPEX"
 codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/sealdrive-engine"
-codesign --force --sign "$SIGN_IDENTITY" "$APP"
+codesign --force --sign "$SIGN_IDENTITY" --entitlements "$GEN/Sealdrive.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"
 
 echo "==> Making the disk image"
@@ -108,9 +132,10 @@ mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
 hdiutil create -volname "Sealdrive" -srcfolder "$STAGE" -ov -format UDZO "$OUT/Sealdrive.dmg" >/dev/null
-rm -rf "$STAGE" "$ICONSET" "$OUT"/sealdrive-engine-*
+rm -rf "$STAGE" "$ICONSET" "$OUT"/sealdrive-engine-* "$OUT/DerivedData"
 
 echo
 echo "Done:"
 echo "  $APP"
 echo "  $OUT/Sealdrive.dmg"
+echo "After installing, turn Sealdrive on in System Settings > General > Login Items & Extensions > File Providers."

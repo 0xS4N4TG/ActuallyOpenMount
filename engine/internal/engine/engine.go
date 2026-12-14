@@ -616,7 +616,9 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 		st.Close(0)
 		return err
 	}
-	if !e.cfg.NoMount {
+	// The File Provider extension shows the drive in Finder now; the NFS
+	// mount only runs when a mount point is asked for.
+	if !e.cfg.NoMount && o.MountPoint != "" {
 		point, err := mount.CheckPoint(o.MountPoint)
 		if err != nil {
 			_ = mnt.Close()

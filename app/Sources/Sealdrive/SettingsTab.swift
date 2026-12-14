@@ -3,15 +3,13 @@ import SwiftUI
 
 struct SettingsTab: View {
     @EnvironmentObject var model: AppModel
-    @AppStorage(Prefs.mountPoint) private var mountPoint = ""
-    @AppStorage(Prefs.cacheSize) private var cacheSize = "10G"
     @State private var showPassword = false
     @State private var newRecoveryKey: String?
     @State private var confirmNewKey = false
     @State private var confirmSignOut = false
     @State private var error: String?
-    @State private var needsReconnect = false
     @State private var confirmClear = false
+    @State private var confirmRemove = false
 
     var body: some View {
         Form {
@@ -43,40 +41,37 @@ struct SettingsTab: View {
             }
 
             Section {
-                LabeledContent("Location") {
+                LabeledContent("Finder") {
                     HStack {
-                        Text(((mountPoint.isEmpty ? Prefs.defaultMountPoint : mountPoint) as NSString).abbreviatingWithTildeInPath)
-                            .font(.system(size: 12, design: .monospaced)).foregroundStyle(.secondary)
-                        Button("Change…") { chooseMountPoint() }
+                        FinderStatusLine()
+                        switch model.finder.state {
+                        case .on:
+                            Button("Open") { model.openDrive() }
+                        case .off:
+                            Button("Open System Settings") { model.finder.openSystemSettings() }
+                        default:
+                            Button("Add to Finder") { Task { await model.addToFinder() } }
+                                .disabled(model.working || !model.status.connected)
+                        }
                     }
                 }
-                Picker("Space for downloaded files", selection: $cacheSize) {
-                    Text("5 GB").tag("5G")
-                    Text("10 GB").tag("10G")
-                    Text("20 GB").tag("20G")
-                    Text("50 GB").tag("50G")
-                    Text("100 GB").tag("100G")
-                }
-                .onChange(of: cacheSize) { _ in needsReconnect = true }
                 LabeledContent("On this Mac") {
                     HStack {
-                        Text(Fmt.bytes(model.status.onMacBytes))
+                        Text(Fmt.bytes(model.finder.onMacBytes))
                             .font(.system(size: 12)).foregroundStyle(.secondary)
-                        Button("Remove Downloaded Copies…") { confirmClear = true }
-                            .disabled(model.working || model.status.isUploading)
+                        Button("Free Up Space Now…") { confirmClear = true }
+                            .disabled(model.working || model.finder.state != .on)
                     }
                 }
-                if needsReconnect {
-                    HStack {
-                        Text("Reconnect the drive to use the new setting.").font(.system(size: 11)).foregroundStyle(.secondary)
-                        Spacer()
-                        Button("Reconnect") { Task { await model.reconnect(); needsReconnect = false } }
-                    }
+                HStack {
+                    Spacer()
+                    Button("Remove Sealdrive from Finder…", role: .destructive) { confirmRemove = true }
+                        .disabled(model.working || model.finder.state == .none)
                 }
             } header: {
                 Text("Drive")
             } footer: {
-                Text("Files you open are kept on this Mac until this space fills up, then the oldest are cleared. Offline folders are kept first.")
+                Text("macOS keeps the files you open on this Mac and clears them by itself when the disk runs low. Files and folders you keep on this Mac stay.")
                     .font(.system(size: 11)).foregroundStyle(.secondary)
             }
 
@@ -115,30 +110,23 @@ struct SettingsTab: View {
         } message: {
             Text("Your current recovery key will stop working. Your password and your files stay the same.")
         }
-        .alert("Remove downloaded copies?", isPresented: $confirmClear) {
-            Button("Remove", role: .destructive) { Task { await model.removeDownloadedCopies() } }
+        .alert("Free up space now?", isPresented: $confirmClear) {
+            Button("Free Up Space") { Task { await model.freeUpSpace() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The drive is ejected for a moment while Sealdrive deletes the copies of your files kept on this Mac, then it connects again. Your files stay in Google Drive. Offline folders download again afterwards.")
+            Text("The downloaded copies of files you opened are removed from this Mac. They stay in Finder and in Google Drive, and download again when you open them. Files you keep on this Mac stay.")
+        }
+        .alert("Remove Sealdrive from Finder?", isPresented: $confirmRemove) {
+            Button("Remove", role: .destructive) { Task { await model.removeFromFinder() } }
+            Button("Cancel", role: .cancel) {}
+        } message: {
+            Text("Sealdrive leaves Finder's sidebar and its copies on this Mac are removed. Your files stay in Google Drive. Add it back from here at any time.")
         }
         .alert("Sign out of Sealdrive?", isPresented: $confirmSignOut) {
             Button("Sign Out", role: .destructive) { Task { await model.signOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("The drive is ejected and this Mac forgets your key. Your files stay safe in Google Drive. To sign back in you need your password or recovery key.")
-        }
-    }
-
-    private func chooseMountPoint() {
-        let panel = NSOpenPanel()
-        panel.canChooseDirectories = true
-        panel.canChooseFiles = false
-        panel.canCreateDirectories = true
-        panel.prompt = "Use This Folder"
-        panel.message = "Choose an empty folder for the Sealdrive drive."
-        if panel.runModal() == .OK, let url = panel.url {
-            mountPoint = url.path
-            needsReconnect = true
+            Text("Sealdrive leaves Finder and this Mac forgets your key. Your files stay safe in Google Drive. To sign back in you need your password or recovery key.")
         }
     }
 

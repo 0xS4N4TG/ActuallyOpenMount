@@ -38,8 +38,6 @@ struct EngineStatus: Codable, Equatable {
     var hasVault: Bool
     var vaultId: String?
     var connected: Bool
-    var mounted: Bool
-    var mountPoint: String?
     var paused: Bool
     var uploads: [UploadView]?
     var pendingUploads: Int
@@ -49,9 +47,11 @@ struct EngineStatus: Codable, Equatable {
     var tokenGen: Int
     var lastError: String?
     var integrity: IntegrityView?
+    /// Moves whenever Finder has something new to show.
+    var fpAnchor: String?
 
     static let empty = EngineStatus(signedIn: false, account: nil, hasVault: false, vaultId: nil, connected: false,
-                                    mounted: false, mountPoint: nil, paused: false, uploads: [], pendingUploads: 0,
+                                    paused: false, uploads: [], pendingUploads: 0,
                                     uploadBytes: 0, uploadDone: 0, onMacBytes: 0, tokenGen: 0, lastError: nil)
 
     var uploadList: [UploadView] { uploads ?? [] }
@@ -97,6 +97,14 @@ struct FileVersion: Codable, Identifiable, Hashable {
     var current: Bool
 }
 
+/// An item of the Finder location, as /fp/lookup returns it.
+struct FinderItem: Codable {
+    var id: String
+    var name: String
+    var dir: Bool
+    var pinned: Bool
+}
+
 struct SignInResult: Codable {
     var token: String
     var account: Account?
@@ -139,7 +147,7 @@ final class EngineClient: @unchecked Sendable {
     private var process: Process?
     private var stdinPipe: Pipe?
     private var stdoutPipe: Pipe?
-    private var port: Int = 0
+    private(set) var port: Int = 0
     private let session: URLSession
     var onExit: ((Int32) -> Void)?
 
@@ -228,7 +236,7 @@ final class EngineClient: @unchecked Sendable {
         self.port = port
     }
 
-    /// Asks the engine to finish uploads, unmount and exit, then waits.
+    /// Asks the engine to finish uploads and exit, then waits.
     func shutdown(timeout: TimeInterval) async {
         guard let p = process, p.isRunning else { return }
         _ = try? await post("/shutdown") as Empty
@@ -276,6 +284,8 @@ final class EngineClient: @unchecked Sendable {
         guard var comps = URLComponents(string: "http://127.0.0.1:\(port)\(path)") else { throw EngineError.notRunning() }
         if !query.isEmpty {
             comps.queryItems = query.sorted { $0.key < $1.key }.map { URLQueryItem(name: $0.key, value: $0.value) }
+            // URLComponents leaves "+" alone, but Go reads it as a space.
+            comps.percentEncodedQuery = comps.percentEncodedQuery?.replacingOccurrences(of: "+", with: "%2B")
         }
         guard let url = comps.url else { throw EngineError.notRunning() }
         var req = URLRequest(url: url)

@@ -86,7 +86,8 @@ final class SpikeModel: ObservableObject {
     func requestDownload(_ name: String) async {
         guard let m = NSFileProviderManager(for: Self.domain) else { return }
         do {
-            try await m.requestDownloadForItem(withIdentifier: NSFileProviderItemIdentifier(name), requestedRange: NSRange(location: 0, length: 0))
+            guard #available(macOS 14.0, *) else { say("requestDownloadForItem needs macOS 14"); return }
+            try await m.requestDownloadForItem(withIdentifier: NSFileProviderItemIdentifier(name), requestedRange: nil)
             say("requestDownloadForItem(\(name)) accepted")
         } catch { say("requestDownloadForItem failed: \(error)") }
     }

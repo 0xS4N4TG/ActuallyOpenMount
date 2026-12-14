@@ -1,0 +1,87 @@
+# XcodeGen project for Sealdrive: the menu bar app and its Finder
+# extension (File Provider). scripts/build-app.sh generates the project
+# and builds it; to work in Xcode:
+#   scripts/build-app.sh --project-only && open app/Sealdrive.xcodeproj
+#
+# Ad-hoc signed ("-"), no team, no App Group, no notarization. The PRD
+# (docs/prd-file-provider.md, section 3) verified that macOS loads an
+# ad-hoc signed File Provider extension built this way.
+name: Sealdrive
+options:
+  deploymentTarget:
+    macOS: "13.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    CODE_SIGN_IDENTITY: "-"
+    CODE_SIGN_STYLE: Manual
+    DEVELOPMENT_TEAM: ""
+    ENABLE_HARDENED_RUNTIME: NO
+    SWIFT_VERSION: "5.0"
+    MACOSX_DEPLOYMENT_TARGET: "13.0"
+    MARKETING_VERSION: "0.1.0"
+    CURRENT_PROJECT_VERSION: "1"
+    DEAD_CODE_STRIPPING: YES
+targets:
+  Sealdrive:
+    type: application
+    platform: macOS
+    scheme: {}
+    sources:
+      - path: Sources/Sealdrive
+    settings:
+      base:
+        PRODUCT_NAME: Sealdrive
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.0xs4n4tg.sealdrive
+        # Made from Info.plist.in by scripts/build-app.sh (version and the
+        # Google OAuth client go in there).
+        INFOPLIST_FILE: Generated/Info.plist
+        GENERATE_INFOPLIST_FILE: NO
+    entitlements:
+      path: Generated/Sealdrive.entitlements
+      properties:
+        # Not sandboxed: the app launches the Go engine and reads the
+        # keychain as before.
+        com.apple.security.app-sandbox: false
+    dependencies:
+      - target: SealdriveFileProvider
+        embed: true
+      - sdk: Carbon.framework
+      - sdk: ServiceManagement.framework
+      - sdk: FileProvider.framework
+  SealdriveFileProvider:
+    type: app-extension
+    platform: macOS
+    sources:
+      - path: Sources/SealdriveFileProvider
+    info:
+      path: Generated/SealdriveFileProvider-Info.plist
+      properties:
+        CFBundleDisplayName: Sealdrive
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: "13.0"
+        NSHumanReadableCopyright: "Copyright © 2026 Sanat (0xS4N4TG). Licensed under GPL-3.0."
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.fileprovider-nonui
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProviderExtension
+          NSExtensionFileProviderSupportsEnumeration: true
+          # Up to 4 range requests at once for streaming (PRD 6.3).
+          NSExtensionFileProviderDownloadPipelineDepth: 4
+    entitlements:
+      path: Generated/SealdriveFileProvider.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        # Read-only access to the one folder where the engine writes its
+        # port and token (fp-endpoint.json). PRD 5.2, method C.
+        com.apple.security.temporary-exception.files.home-relative-path.read-only:
+          - /Library/Application Support/Sealdrive/
+    settings:
+      base:
+        PRODUCT_NAME: SealdriveFileProvider
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.0xs4n4tg.sealdrive.fileprovider
+        SKIP_INSTALL: YES
+    dependencies:
+      - sdk: FileProvider.framework
+      - sdk: UniformTypeIdentifiers.framework
