@@ -39,6 +39,8 @@ struct FilesTab: View {
     @State private var loading = false
     @State private var error: String?
     @State private var confirmDelete: [FileItem] = []
+    /// What is happening right now ("Deleting 26 items…"), shown with a spinner.
+    @State private var busy: String?
     @State private var versionsFor: FileItem?
     @State private var dropTargeted = false
     @State private var window: NSWindow?
@@ -126,12 +128,23 @@ struct FilesTab: View {
         }
         .animation(Motion.spring(reduceMotion), value: model.status.isUploading)
         .animation(Motion.spring(reduceMotion), value: viewMode)
-        .animation(Motion.spring(reduceMotion), value: selection.isEmpty)
         .animation(.easeOut(duration: 0.15), value: dropTargeted)
-        .overlay(alignment: .bottom) { bottomBar }
+        // The selection bar only fades. It sits over the list, so nothing
+        // under it moves when it comes and goes.
+        .overlay(alignment: .bottom) {
+            bottomBar
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: selection.isEmpty)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: error)
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: busy)
+        }
         .background(WindowReader { w in
             window = w
-            if w != nil { QuickLookController.shared.attach(to: w) }
+            if w != nil {
+                QuickLookController.shared.attach(to: w)
+                QuickLookController.shared.onStatus = { text, failed in
+                    if failed { busy = nil; error = text } else { busy = text }
+                }
+            }
         })
         .navigationTitle(title)
         .navigationSubtitle(subtitle)
@@ -218,7 +231,7 @@ struct FilesTab: View {
             Text(selection.isEmpty ? Fmt.items(rows.count) : "\(selection.count) selected")
                 .font(.callout)
                 .foregroundStyle(.secondary)
-                .numericTransition()
+                .monospacedDigit()
             Spacer()
             if loading {
                 ProgressView().controlSize(.small)
@@ -227,7 +240,10 @@ struct FilesTab: View {
         .padding(.leading, viewMode == .list ? 13 : 18)
         .padding(.trailing, 16)
         .padding(.vertical, 7)
-        .animation(.easeOut(duration: 0.15), value: selection.count)
+        // A fixed height and no animation: the header is always there and
+        // only its words change, so the table under it never shifts.
+        .frame(height: 32)
+        .transaction { $0.animation = nil }
     }
 
     // MARK: List
@@ -300,7 +316,7 @@ struct FilesTab: View {
                 }
             }
             .padding(16)
-            .padding(.bottom, selection.isEmpty ? 0 : 60)
+            .padding(.bottom, 60) // room for the selection bar, always, so the grid never jumps
         }
         .background(
             Color.clear
@@ -401,6 +417,16 @@ struct FilesTab: View {
     @ViewBuilder
     private var bottomBar: some View {
         VStack(spacing: 8) {
+            if let busy {
+                HStack(spacing: 8) {
+                    ProgressView().controlSize(.small)
+                    Text(busy).lineLimit(1).truncationMode(.middle)
+                }
+                .padding(.horizontal, 14)
+                .padding(.vertical, 8)
+                .liquidGlassCapsule()
+                .transition(.opacity)
+            }
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
                     .foregroundStyle(.orange)
@@ -408,10 +434,12 @@ struct FilesTab: View {
                     .padding(.vertical, 8)
                     .liquidGlassCapsule()
                     .transition(.opacity)
+                    .onTapGesture { self.error = nil }
+                    .help("Click to dismiss")
             }
             if !selection.isEmpty && model.status.connected {
                 selectionBar
-                    .transition(Motion.slide(.bottom, reduceMotion))
+                    .transition(.opacity)
             }
         }
         .padding(14)
@@ -425,7 +453,6 @@ struct FilesTab: View {
                 Text("\(selection.count) selected")
                     .font(.callout.weight(.semibold))
                     .monospacedDigit()
-                    .numericTransition()
                     .padding(.horizontal, 10)
                 Button(allKept ? "Stop Keeping" : "Keep on This Mac") {
                     Task { await setOffline(targets, !allKept) }
@@ -448,7 +475,7 @@ struct FilesTab: View {
             .padding(6)
             .liquidGlassCapsule()
         }
-        .animation(.easeOut(duration: 0.15), value: selection.count)
+        .transaction { $0.animation = nil } // the count changes in place, no morphing
     }
 
     // MARK: Menus and actions
@@ -538,33 +565,36 @@ struct FilesTab: View {
         }
     }
 
+    /// The rows leave the list at once; the engine then deletes them in
+    /// one request. Anything that failed comes back with the reason.
     private func delete(_ targets: [FileItem]) async {
-        let failed = await model.delete(targets.map(\.path))
-        let gone = Set(targets.map(\.id)).subtracting(failed.map(\.path))
-        withAnimation(Motion.spring(reduceMotion)) {
-            items.removeAll { gone.contains($0.id) }
-            selection.subtract(gone)
+        guard !targets.isEmpty else { return }
+        let ids = Set(targets.map(\.id))
+        busy = targets.count == 1 ? "Deleting “\(targets[0].name)”…" : "Deleting \(targets.count) items…"
+        error = nil
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            items.removeAll { ids.contains($0.id) }
+            selection.subtract(ids)
         }
-        if let first = failed.first {
-            let why = (first.error as? EngineError)?.message ?? first.error.localizedDescription
-            error = failed.count == 1 ? why : "\(failed.count) items couldn't be deleted. \(why)"
+        let failed = await model.delete(targets.map(\.path))
+        busy = nil
+        guard let first = failed.first else { return }
+        await load() // puts back what is still there
+        let why = (first.error as? EngineError)?.message ?? first.error.localizedDescription
+        if targets.count == 1 {
+            error = "Couldn't delete “\(targets[0].name)”. \(why)"
         } else {
-            error = nil
+            error = "\(failed.count) of \(targets.count) items couldn't be deleted. \(why)"
         }
     }
 
     private func setOffline(_ targets: [FileItem], _ keep: Bool) async {
-        var firstError: Error?
-        await withTaskGroup(of: Error?.self) { group in
-            for t in targets {
-                group.addTask { @MainActor in
-                    do { try await model.setOffline(t.path, keep: keep); return nil } catch { return error }
-                }
-            }
-            for await e in group where e != nil && firstError == nil { firstError = e }
-        }
-        if let firstError {
-            error = (firstError as? EngineError)?.message ?? firstError.localizedDescription
+        busy = keep ? "Keeping \(Fmt.items(targets.count)) on this Mac…" : "Updating \(Fmt.items(targets.count))…"
+        let failed = await model.setOffline(targets.map(\.path), keep: keep)
+        busy = nil
+        if let first = failed.first {
+            let why = (first.error as? EngineError)?.message ?? first.error.localizedDescription
+            error = failed.count == 1 ? why : "\(failed.count) items didn't change. \(why)"
         }
         await load()
     }

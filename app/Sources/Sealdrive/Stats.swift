@@ -38,46 +38,50 @@ final class DriveStats: ObservableObject {
     /// True when the walk stopped at the item limit.
     @Published private(set) var partial = false
 
-    static let itemLimit = 2_000
-
+    /// Adds the drive up from the engine's item list on this Mac: one
+    /// local request for the whole drive. It used to list every folder
+    /// over the network, one after another, and stop at 2,000 items.
     func refresh(model: AppModel, force: Bool = false) async {
         guard model.status.connected, !loading else { return }
-        if !force, let updated, Date().timeIntervalSince(updated) < 300 { return }
+        if !force, !partial, let updated, Date().timeIntervalSince(updated) < 300 { return }
         loading = true
         defer { loading = false }
+        guard let t = try? await model.engine.get("/stats") as DriveTotals else { return }
         var bytes: [Kind: Int64] = [:]
-        var queue = [""]
-        var seen = 0
-        var stopped = false
-        while !queue.isEmpty {
-            let path = queue.removeFirst()
-            guard let items = try? await model.list(path) else { continue }
-            for item in items {
-                seen += 1
-                if item.isDir { queue.append(item.path) } else { bytes[Kind.of(item.name), default: 0] += item.size }
-            }
-            if seen >= Self.itemLimit { stopped = true; break }
+        for (ext, n) in t.byExt ?? [:] {
+            bytes[Kind.of("x." + ext), default: 0] += n
         }
         let list = Kind.allCases.compactMap { k in bytes[k].flatMap { $0 > 0 ? Slice(kind: k, bytes: $0) : nil } }
         slices = list.sorted { $0.bytes > $1.bytes }
         total = list.reduce(0) { $0 + $1.bytes }
-        partial = stopped
+        // Not complete until the engine has listed the whole drive once
+        // since it started; the numbers are then from the last run.
+        partial = !t.complete
         updated = Date()
     }
 }
 
 // MARK: - Statistics card
 
-/// "Statistics": a solid exploded pie in pastels, one wedge per kind of
-/// file, each pushed out along its middle with fully rounded corners.
-/// The biggest kind gets the biggest radius.
+/// "Statistics": a pastel pie, one wedge per kind of file, with even
+/// gaps between wedges and rounded corners, and a legend beside it (or
+/// under it when the card is narrow).
 struct StatisticsCard: View {
     @EnvironmentObject var model: AppModel
     @ObservedObject private var stats = DriveStats.shared
     @State private var shown = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    static let pastels: [Color] = [Color(hex: 0xF4F0B8), Color(hex: 0xD3E9EA), Color(hex: 0xFFC9E4), Color(hex: 0xE3E5E8)]
+    /// Pastel yellow, mint and pink for the named kinds; the neutral grey
+    /// is always "Other". Only charts use these.
+    static let pastels: [Color] = [Color(hex: 0xF4F0B8), Color(hex: 0xD3E9EA), Color(hex: 0xFFC9E4)]
+    static let neutral = Color(hex: 0xE3E5E8)
+
+    /// The colour of the `index`th slice of `pieSlices`, so the pie, its
+    /// legend and the storage bar always agree.
+    static func color(_ s: DriveStats.Slice, at index: Int) -> Color {
+        s.kind == .other ? neutral : pastels[index % pastels.count]
+    }
 
     private var dateLine: String {
         guard let d = stats.updated else { return stats.loading ? "Counting…" : "Not counted yet" }
@@ -87,93 +91,56 @@ struct StatisticsCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 4) {
-            HStack(alignment: .top) {
-                VStack(alignment: .leading, spacing: 6) {
-                    Text("Statistics")
-                        .font(.system(size: 19, weight: .semibold))
-                    HStack(spacing: 5) {
-                        Image(systemName: "arrow.triangle.2.circlepath")
-                        Text(dateLine)
-                            .monospacedDigit()
-                            .contentTransition(.opacity)
-                    }
-                    .font(.callout)
+        VStack(alignment: .leading, spacing: 16) {
+            // Same header line as the Storage card beside it.
+            HStack(alignment: .firstTextBaseline, spacing: 8) {
+                Text("Statistics").font(.headline)
+                Text(dateLine)
                     .foregroundStyle(.secondary)
-                }
+                    .monospacedDigit()
+                    .contentTransition(.opacity)
                 Spacer()
+                if stats.loading {
+                    ProgressView().controlSize(.small)
+                        .transition(.opacity)
+                }
                 Menu {
                     Button("Count Again") { refresh() }
+                        .disabled(stats.loading)
                     if stats.partial {
-                        Text("Counted the first \(DriveStats.itemLimit) items")
+                        Text("Still listing the drive; these are the last known numbers")
                     }
                 } label: {
                     Image(systemName: "ellipsis")
-                        .font(.system(size: 15, weight: .semibold))
+                        .font(.system(size: 14, weight: .semibold))
                         .foregroundStyle(.secondary)
-                        .frame(width: 28, height: 22)
+                        .frame(width: 26, height: 18)
                         .contentShape(Rectangle())
                 }
                 .menuStyle(.borderlessButton)
                 .menuIndicator(.hidden)
                 .fixedSize()
+                .help("Count again")
                 .accessibilityLabel("More")
             }
 
-            ZStack {
+            Group {
                 if stats.slices.isEmpty {
                     Text(stats.loading ? "Counting your files…" : "No files yet")
                         .foregroundStyle(.secondary)
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .frame(maxWidth: .infinity, minHeight: 140)
                 } else {
-                    let pie = Self.pieSlices(stats.slices)
-                    let total = max(1, pie.reduce(Int64(0)) { $0 + $1.bytes })
-                    HStack(alignment: .center, spacing: 22) {
-                        ExplodedPie(slices: pie, colors: Self.pastels, shown: shown)
-                            .frame(width: 170, height: 170)
-                        VStack(alignment: .leading, spacing: 10) {
-                            ForEach(Array(pie.enumerated()), id: \.element.id) { i, s in
-                                HStack(spacing: 8) {
-                                    Circle().fill(Self.pastels[i % Self.pastels.count]).frame(width: 10, height: 10)
-                                    Text(s.kind.rawValue)
-                                    Spacer(minLength: 8)
-                                    Text("\(Int((Double(s.bytes) / Double(total) * 100).rounded()))%")
-                                        .foregroundStyle(.secondary)
-                                        .monospacedDigit()
-                                }
-                                .font(.callout)
-                            }
-                        }
-                        .frame(maxWidth: 170)
-                    }
-                    .frame(maxWidth: .infinity)
-                    .padding(.top, 10)
-                    .padding(.bottom, 30)
+                    StatisticsChart(slices: Self.pieSlices(stats.slices), shown: shown)
                         .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.55, dampingFraction: 0.8),
                                    value: stats.slices)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 190)
-            .overlay(alignment: .bottomTrailing) {
-                Button(action: refresh) {
-                    Image(systemName: "arrow.triangle.2.circlepath")
-                        .font(.system(size: 14, weight: .medium))
-                        .frame(width: 36, height: 36)
-                        .overlay(Circle().strokeBorder(Color.primary.opacity(0.25), lineWidth: 1))
-                        .contentShape(Circle())
-                        .rotationEffect(.degrees(stats.loading && !reduceMotion ? 360 : 0))
-                        .animation(stats.loading && !reduceMotion
-                                   ? .linear(duration: 1).repeatForever(autoreverses: false) : .default,
-                                   value: stats.loading)
-                }
-                .buttonStyle(.plain)
-                .disabled(stats.loading)
-                .help("Count again")
-                .accessibilityLabel("Count again")
-            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .liquidGlassSurface(cornerRadius: 22)
+        .animation(.easeOut(duration: 0.2), value: stats.loading)
         .task {
             await stats.refresh(model: model)
             withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.55, dampingFraction: 0.78)) {
@@ -182,9 +149,10 @@ struct StatisticsCard: View {
         }
     }
 
-    /// Kinds under 6% (or past the fourth) fold into Other, so the pie
-    /// never shows slivers that pile into each other.
+    /// Kinds under 6% (or past the third) fold into Other, so the pie
+    /// shows at most four wedges and never a pile of slivers.
     static func pieSlices(_ all: [DriveStats.Slice]) -> [DriveStats.Slice] {
+        let all = all.filter { $0.bytes > 0 }
         let total = max(1, all.reduce(Int64(0)) { $0 + $1.bytes })
         var keep: [DriveStats.Slice] = []
         var other: Int64 = 0
@@ -204,80 +172,163 @@ struct StatisticsCard: View {
     }
 }
 
-/// The pie itself. Wedges animate in (and to new sizes) with a spring.
-struct ExplodedPie: View {
+/// The pie and its legend. Side by side when there's room, the legend
+/// under the pie when the card is narrow.
+struct StatisticsChart: View {
+    var slices: [DriveStats.Slice]
+    var shown: Bool
+    var pieSize: CGFloat = 136
+
+    private var total: Int64 { max(1, slices.reduce(Int64(0)) { $0 + $1.bytes }) }
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(alignment: .center, spacing: 22) {
+                pie
+                legend.frame(maxWidth: 190)
+            }
+            .frame(maxWidth: .infinity)
+            VStack(spacing: 16) {
+                pie
+                legend.frame(maxWidth: 240)
+            }
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private var pie: some View {
+        PastelPie(slices: slices, colors: slices.indices.map { StatisticsCard.color(slices[$0], at: $0) }, shown: shown)
+            .frame(width: pieSize, height: pieSize)
+    }
+
+    private var legend: some View {
+        VStack(alignment: .leading, spacing: 9) {
+            ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
+                HStack(spacing: 9) {
+                    LegendSwatch(color: StatisticsCard.color(s, at: i))
+                    Text(s.kind.rawValue)
+                        .lineLimit(1)
+                    Spacer(minLength: 10)
+                    Text(percent(s))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+                .font(.callout)
+                .accessibilityElement(children: .combine)
+            }
+        }
+    }
+
+    /// Whole percents, but never "0%" for something that's there.
+    private func percent(_ s: DriveStats.Slice) -> String {
+        let p = Double(s.bytes) / Double(total) * 100
+        if p > 0 && p < 1 { return "<1%" }
+        return "\(Int(p.rounded()))%"
+    }
+}
+
+/// A legend dot in a chart pastel, with a hairline so the light pastels
+/// still show on a light card.
+struct LegendSwatch: View {
+    var color: Color
+    var body: some View {
+        Circle()
+            .fill(color)
+            .overlay(Circle().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+            .frame(width: 10, height: 10)
+    }
+}
+
+/// The pie itself: wedges share one centre and one radius, with the
+/// same clear gap along every cut and rounded corners. Every wedge is
+/// drawn at least `minSweep` degrees wide so a small one keeps a visible
+/// body; the legend carries the true numbers. Wedges grow in from their
+/// middles (and to new sizes) with a spring.
+struct PastelPie: View {
     var slices: [DriveStats.Slice]
     var colors: [Color]
     var shown: Bool
-    /// Round-corner stroke, and the clear space kept between neighbours.
-    var stroke: CGFloat = 7
+    /// Clear space between neighbours, and the corner radius.
     var gap: CGFloat = 5
+    var corner: CGFloat = 5
+    var minSweep: Double = 26
 
-    /// Angles as drawn: every wedge gets at least `minSweep` degrees so a
-    /// sliver stays visible and has room for its gap; the legend carries
-    /// the true numbers.
+    /// Start and sweep of each wedge in degrees, clockwise from 12 o'clock.
     private func layout() -> [(start: Double, sweep: Double)] {
-        let total = Double(max(1, slices.reduce(Int64(0)) { $0 + $1.bytes }))
-        guard slices.count > 1 else { return slices.map { _ in (0, 360) } }
-        let minSweep = 28.0
-        var sweeps = slices.map { Double($0.bytes) / total * 360 }
-        let small = sweeps.indices.filter { sweeps[$0] < minSweep }
-        let borrowed = small.reduce(0.0) { $0 + (minSweep - sweeps[$1]) }
-        let bigTotal = sweeps.indices.filter { !small.contains($0) }.reduce(0.0) { $0 + sweeps[$1] }
-        for i in sweeps.indices {
-            sweeps[i] = small.contains(i) ? minSweep : sweeps[i] - borrowed * sweeps[i] / max(bigTotal, 1)
+        let values = slices.map { Double(max(0, $0.bytes)) }
+        let total = values.reduce(0, +)
+        guard total > 0 else { return [] }
+        var sweeps = values.map { $0 / total * 360 }
+        // Raise small wedges to the minimum, taking the difference from the
+        // others in proportion to their size. Repeat in case that pushes
+        // another under the minimum.
+        if sweeps.count > 1 {
+            for _ in 0..<sweeps.count {
+                let small = Set(sweeps.indices.filter { sweeps[$0] < minSweep - 0.001 })
+                if small.isEmpty { break }
+                let need = small.reduce(0.0) { $0 + (minSweep - sweeps[$1]) }
+                let bigTotal = sweeps.indices.filter { !small.contains($0) }.reduce(0.0) { $0 + sweeps[$1] }
+                guard bigTotal > need else { break }
+                for i in sweeps.indices {
+                    sweeps[i] = small.contains(i) ? minSweep : sweeps[i] - need * sweeps[i] / bigTotal
+                }
+            }
         }
-        var at = 0.0
+        // Start the first (largest) wedge so the pie sits balanced: the
+        // largest wedge centred on the left, the rest fanning round the right.
+        var at = 270 - sweeps[0] / 2
         return sweeps.map { sw in defer { at += sw }; return (at, sw) }
     }
-
-    /// Biggest kind is drawn largest, the next a bit smaller, the rest smaller still.
-    private func radius(rank: Int) -> CGFloat { [1.0, 0.86, 0.74][min(rank, 2)] }
 
     var body: some View {
         GeometryReader { geo in
             let side = min(geo.size.width, geo.size.height)
             let parts = layout()
-            // Push each wedge out along its bisector so both straight edges
-            // sit `gap/2 + stroke/2` from the dividing line: the space between
-            // any two neighbours is then the same along its whole length.
-            let clear = (gap + stroke) / 2
-            let pushes: [CGFloat] = parts.map { p in
-                guard slices.count > 1 else { return 0 }
-                let half = min(p.sweep, 180) / 2 * .pi / 180
-                return clear / CGFloat(max(sin(half), 0.2))
-            }
-            // Largest radius unit that keeps every wedge inside the frame.
-            let unit = parts.indices.map { i in
-                (side / 2 - pushes[i] - stroke / 2) / radius(rank: i)
-            }.min() ?? side / 2
+            let single = parts.count == 1
             ZStack {
-                ForEach(Array(slices.enumerated()), id: \.element.id) { i, s in
-                    let p = parts[i]
-                    let mid = (p.start + p.sweep / 2 - 90) * .pi / 180
-                    let color = colors[i % colors.count]
-                    let r = max(1, radius(rank: i) * unit)
-                    let wedge = Wedge(start: shown ? p.start : p.start + p.sweep / 2,
-                                      end: shown ? p.start + p.sweep : p.start + p.sweep / 2,
-                                      radius: r)
-                    wedge.fill(color)
-                        .overlay(wedge.stroke(color, style: StrokeStyle(lineWidth: stroke, lineJoin: .round)))
-                        .offset(x: cos(mid) * pushes[i], y: sin(mid) * pushes[i])
-                        .help("\(s.kind.rawValue): \(Fmt.bytes(s.bytes))")
-                        .accessibilityLabel("\(s.kind.rawValue), \(Fmt.bytes(s.bytes))")
+                ForEach(Array(zip(slices, parts).enumerated()), id: \.element.0.id) { i, pair in
+                    let (s, p) = pair
+                    let mid = p.start + p.sweep / 2
+                    let wedge = PieWedge(start: shown ? p.start : mid,
+                                         end: shown ? p.start + p.sweep : mid,
+                                         radius: side / 2,
+                                         inset: single ? 0 : gap / 2,
+                                         corner: corner)
+                    let color = colors[i % max(colors.count, 1)]
+                    ZStack {
+                        // A hairline just outside the wedge, so light pastels
+                        // keep an edge on a light card.
+                        wedge.stroke(Color.primary.opacity(0.13),
+                                     style: StrokeStyle(lineWidth: corner * 2 + 1, lineJoin: .round))
+                        wedge.fill(color)
+                        wedge.stroke(color, style: StrokeStyle(lineWidth: corner * 2, lineJoin: .round))
+                    }
+                    .help("\(s.kind.rawValue): \(Fmt.bytes(s.bytes))")
+                    .accessibilityElement()
+                    .accessibilityLabel("\(s.kind.rawValue), \(Fmt.bytes(s.bytes))")
                 }
             }
             .frame(width: geo.size.width, height: geo.size.height)
         }
         .aspectRatio(1, contentMode: .fit)
+        .padding(1)
     }
 }
 
-/// A pie wedge from the centre, angles in degrees clockwise from 12 o'clock.
-struct Wedge: Shape {
+/// One pie wedge, angles in degrees clockwise from 12 o'clock.
+///
+/// The path is the wedge's core: the sector of `radius - corner`, with
+/// each straight edge moved `inset + corner` in from its cut. Filling it
+/// and stroking it `corner * 2` wide (round joins) gives a wedge of
+/// `radius` with every corner rounded by `corner` and exactly `inset`
+/// of clear space either side of each cut, so the gap between any two
+/// neighbours is `2 * inset` along its whole length.
+struct PieWedge: Shape {
     var start: Double
     var end: Double
     var radius: CGFloat
+    var inset: CGFloat
+    var corner: CGFloat
 
     var animatableData: AnimatablePair<AnimatablePair<Double, Double>, CGFloat> {
         get { AnimatablePair(AnimatablePair(start, end), radius) }
@@ -286,15 +337,54 @@ struct Wedge: Shape {
 
     func path(in rect: CGRect) -> Path {
         let c = CGPoint(x: rect.midX, y: rect.midY)
+        let ro = radius - corner
         var p = Path()
-        guard end > start else { return p }
-        if end - start >= 359.9 {
-            p.addEllipse(in: CGRect(x: c.x - radius, y: c.y - radius, width: radius * 2, height: radius * 2))
+        let sweep = end - start
+        guard sweep > 0.01, ro > 0 else { return p }
+
+        func pt(_ deg: Double, _ r: CGFloat) -> CGPoint {
+            let a = deg * .pi / 180
+            return CGPoint(x: c.x + r * CGFloat(sin(a)), y: c.y - r * CGFloat(cos(a)))
+        }
+        func arc(_ from: Double, _ to: Double, _ r: CGFloat) {
+            let steps = max(2, Int(abs(to - from) / 2))
+            for k in 1...steps { p.addLine(to: pt(from + (to - from) * Double(k) / Double(steps), r)) }
+        }
+
+        if sweep >= 359.9 {
+            p.addEllipse(in: CGRect(x: c.x - ro, y: c.y - ro, width: ro * 2, height: ro * 2))
             return p
         }
-        p.move(to: c)
-        p.addArc(center: c, radius: radius, startAngle: .degrees(start - 90), endAngle: .degrees(end - 90), clockwise: false)
-        p.closeSubpath()
+
+        let off = inset + corner              // core edge to the cut
+        guard off < ro else { return p }
+        let outerTrim = asin(Double(off / ro)) * 180 / .pi
+        let a0 = start + outerTrim, a1 = end - outerTrim
+        let half = sweep / 2
+        if half < 90 {
+            // The two edges meet on the bisector.
+            let apex = off / CGFloat(sin(half * .pi / 180))
+            guard a1 > a0, apex < ro * 0.92 else {
+                // Too thin to draw a body: a small round dot keeps it visible.
+                let r = max(0.5, min(corner, ro * 0.1))
+                let m = pt(start + half, max(apex, ro * 0.7))
+                p.addEllipse(in: CGRect(x: m.x - r, y: m.y - r, width: r * 2, height: r * 2))
+                return p
+            }
+            p.move(to: pt(start + half, apex))
+            p.addLine(to: pt(a0, ro))
+            arc(a0, a1, ro)
+            p.closeSubpath()
+        } else {
+            // Wide wedge: the edges stop `off` from the centre and a small
+            // arc round the centre joins them.
+            p.move(to: pt(start + 90, off))
+            p.addLine(to: pt(a0, ro))
+            arc(a0, a1, ro)
+            p.addLine(to: pt(end - 90, off))
+            if end - 90 > start + 90 { arc(end - 90, start + 90, off) }
+            p.closeSubpath()
+        }
         return p
     }
 }
@@ -315,15 +405,17 @@ struct StorageCard: View {
         var color: Color
     }
 
+    /// The same groups and colours as the Statistics pie, then the rest of
+    /// the Drive in a mid grey.
     private var parts: [Part] {
-        var list = stats.slices.enumerated().map { i, s in
-            Part(id: s.kind.rawValue, bytes: s.bytes, color: Palette.ramp[min(i, Palette.ramp.count - 1)])
+        let pie = StatisticsCard.pieSlices(stats.slices)
+        var list = pie.enumerated().map { i, s in
+            Part(id: s.kind.rawValue, bytes: s.bytes, color: StatisticsCard.color(s, at: i))
         }
         if let a = model.account {
             let rest = a.usageBytes - stats.total
             if rest > 0 {
-                list.append(Part(id: list.isEmpty ? "Used" : "Other Drive files", bytes: rest,
-                                 color: Palette.ramp[Palette.ramp.count - 1]))
+                list.append(Part(id: list.isEmpty ? "Used" : "Other Drive files", bytes: rest, color: Palette.ramp[2]))
             }
         }
         return list
@@ -356,6 +448,7 @@ struct StorageCard: View {
                 .foregroundStyle(.secondary)
         }
         .padding(20)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
         .liquidGlassSurface(cornerRadius: 22)
     }
 
@@ -368,7 +461,9 @@ struct StorageCard: View {
             let widths = parts.map { max(h, usable * CGFloat(Double($0.bytes) / Double(limit))) }
             HStack(spacing: gap) {
                 ForEach(Array(parts.enumerated()), id: \.element.id) { i, p in
-                    Capsule().fill(p.color).frame(width: widths[i])
+                    Capsule().fill(p.color)
+                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
+                        .frame(width: widths[i])
                 }
                 Capsule().fill(Color.primary.opacity(0.08))
             }
@@ -381,9 +476,7 @@ struct StorageCard: View {
 
     private func legendRow(_ name: String, _ size: String, color: Color) -> some View {
         HStack(spacing: 10) {
-            RoundedRectangle(cornerRadius: 3, style: .continuous)
-                .fill(color)
-                .frame(width: 11, height: 11)
+            LegendSwatch(color: color)
             Text(name)
             Spacer()
             Text(size)

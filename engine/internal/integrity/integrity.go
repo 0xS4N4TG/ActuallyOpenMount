@@ -55,6 +55,9 @@ const (
 
 var magic = []byte("RCLONE\x00\x00")
 
+// shardReaders is how many manifest shards are read from Drive at once.
+var shardReaders = 16
+
 // Errors.
 var (
 	// ErrTampered means the manifest in Drive isn't one this key signed,
@@ -316,21 +319,59 @@ func (m *Manifest) apply(ctx context.Context, ix *index) error {
 	curSeq := m.seq
 	m.mu.Unlock()
 	_ = curSeq
-	got := map[int]map[string]Entry{}
+	// The shards are separate files in Drive, each a couple of round
+	// trips. Reading the 16 of them one after another was most of the
+	// wait after entering the password (about 30 s), so read them side
+	// by side.
+	type read struct {
+		es  map[string]Entry
+		err error
+	}
+	reads := make([]*read, len(ix.Shards))
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, shardReaders)
 	for i, name := range ix.Shards {
 		if name == "" || name == cur[i] {
 			continue
 		}
-		es, err := m.readShard(ctx, name)
-		if err != nil {
-			return err
-		}
-		for p := range es {
-			if shardOf(p) != i {
-				return fmt.Errorf("%w: part of it is damaged", ErrTampered)
+		r := &read{}
+		reads[i] = r
+		wg.Add(1)
+		go func(i int, name string) {
+			defer wg.Done()
+			sem <- struct{}{}
+			defer func() { <-sem }()
+			es, err := m.readShard(ctx, name)
+			if err == nil {
+				for p := range es {
+					if shardOf(p) != i {
+						err = fmt.Errorf("%w: part of it is damaged", ErrTampered)
+						break
+					}
+				}
 			}
+			r.es, r.err = es, err
+		}(i, name)
+	}
+	wg.Wait()
+	got := map[int]map[string]Entry{}
+	var firstErr error
+	for i, r := range reads {
+		if r == nil {
+			continue
 		}
-		got[i] = es
+		if r.err != nil {
+			// Tampering outranks a network error: it must not be hidden
+			// behind another shard's timeout.
+			if firstErr == nil || (errors.Is(r.err, ErrTampered) && !errors.Is(firstErr, ErrTampered)) {
+				firstErr = r.err
+			}
+			continue
+		}
+		got[i] = r.es
+	}
+	if firstErr != nil {
+		return firstErr
 	}
 	m.mu.Lock()
 	defer m.mu.Unlock()
@@ -845,17 +886,41 @@ func (m *Manifest) flushOnce(ctx context.Context) (again bool, err error) {
 	}
 	m.mu.Unlock()
 
+	// Upload the changed shards side by side: deleting a big folder
+	// touches all 16, and one after another that kept lock and quit
+	// waiting for half a minute.
+	var (
+		wg     sync.WaitGroup
+		putErr error
+		putMu  sync.Mutex
+		sem    = make(chan struct{}, shardReaders)
+	)
 	for i := range dirty {
 		b, name, err := encodeShard(shardEntries[i])
 		if err != nil {
+			wg.Wait()
 			return false, err
 		}
 		if name != ix.Shards[i] {
-			if err := m.opt.Store.Put(ctx, name, b); err != nil {
-				return false, err
-			}
+			wg.Add(1)
+			go func() {
+				defer wg.Done()
+				sem <- struct{}{}
+				defer func() { <-sem }()
+				if err := m.opt.Store.Put(ctx, name, b); err != nil {
+					putMu.Lock()
+					if putErr == nil {
+						putErr = err
+					}
+					putMu.Unlock()
+				}
+			}()
 		}
 		ix.Shards[i] = name
+	}
+	wg.Wait()
+	if putErr != nil {
+		return false, putErr
 	}
 	// If another Mac wrote while the shards went up, merge again.
 	if cur, err := m.readIndex(ctx); err == nil && cur.Seq != base {

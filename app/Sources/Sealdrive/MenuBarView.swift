@@ -65,7 +65,7 @@ struct MenuBarView: View {
                 .padding(.top, 4)
         }
         .frame(width: 340)
-        .tint(Palette.ink)
+        .tint(Palette.accent)
         .animation(Motion.spring(reduceMotion), value: model.status.isUploading)
         .animation(Motion.spring(reduceMotion), value: model.dropFiles.count)
         .animation(Motion.spring(reduceMotion), value: canDrop)
@@ -85,6 +85,13 @@ struct MenuBarView: View {
             model.handleDrop(providers: providers)
             return true
         }
+        // The popover follows the content's ideal height (preferredContentSize)
+        // and animates to it. While it does, the hosting view is briefly
+        // taller or shorter than the content; pinned to the top, the content
+        // stays still under the menu bar instead of being re-centred (or
+        // squeezed) on every frame, so sections slide in and out smoothly.
+        .fixedSize(horizontal: false, vertical: true)
+        .frame(maxHeight: .infinity, alignment: .top)
     }
 
     // MARK: Header

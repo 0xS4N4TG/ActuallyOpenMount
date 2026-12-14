@@ -63,16 +63,33 @@ func waitShare(t *testing.T, c client, id string) ShareInfo {
 	}
 }
 
+// keyFromURL returns the copy's Drive ID and key from a link: an old link
+// (driveID.key) holds the key; a link with server-side expiry
+// (driveID.shareID.half) holds half, and the test's expiry service the rest.
 func keyFromURL(t *testing.T, url string) (driveID string, key [share.KeySize]byte) {
 	t.Helper()
-	frag := url[strings.Index(url, "#")+1:]
-	dot := strings.LastIndex(frag, ".")
-	kb, err := base64.RawURLEncoding.DecodeString(frag[dot+1:])
-	if err != nil || len(kb) != share.KeySize {
-		t.Fatalf("key in link: %v", err)
+	parts := strings.Split(url[strings.Index(url, "#")+1:], ".")
+	half := func(s string) *[share.KeySize]byte {
+		kb, err := base64.RawURLEncoding.DecodeString(s)
+		if err != nil || len(kb) != share.KeySize {
+			t.Fatalf("key in link: %v", err)
+		}
+		var k [share.KeySize]byte
+		copy(k[:], kb)
+		return &k
 	}
-	copy(key[:], kb)
-	return frag[:dot], key
+	switch len(parts) {
+	case 2:
+		return parts[0], *half(parts[1])
+	case 3:
+		b, ok := testHalves.Load(parts[1])
+		if !ok {
+			t.Fatalf("the expiry service never got the half for %s", parts[1])
+		}
+		return parts[0], *share.Join(half(parts[2]), half(b.(string)))
+	}
+	t.Fatalf("link %q", url)
+	return
 }
 
 // A share link opens a separate copy encrypted with its own key; the link

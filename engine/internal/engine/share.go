@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -166,8 +167,8 @@ func (e *Engine) updateShare(id string, change func(*ShareInfo)) (bool, error) {
 //
 // The link carries only half of the key (A); the expiry service holds the
 // other half (B = key xor A) until the link's time is up. If the service
-// can't be reached, the link carries the whole key instead and expiry
-// then depends on this Mac deleting the copy.
+// can't be reached no link is made (ErrLinkService). Older links that
+// carry the whole key still open and can still be turned off.
 func (e *Engine) Share(ctx context.Context, p string, ttl time.Duration) (*ShareInfo, error) {
 	if ttl <= 0 || ttl > 90*24*time.Hour {
 		return nil, errors.New("a share link can last from a few minutes up to 90 days")
@@ -201,23 +202,51 @@ func (e *Engine) Share(ctx context.Context, p string, ttl time.Duration) (*Share
 		return nil, err
 	}
 	id := hex.EncodeToString(rid[:])
+	// Two independent round trips: Drive reserves the copy's ID while the
+	// expiry service takes its half of the key. Side by side, so Copy
+	// Link in Finder waits for the slower one, not both.
+	type escrow struct {
+		a   *[share.KeySize]byte
+		tok string
+		err error
+	}
+	now := time.Now().UTC()
+	expires := now.Add(ttl)
+	reg := make(chan escrow, 1)
+	go func() {
+		a, bHalf, err := share.Split(key)
+		var tok string
+		if err == nil {
+			tok, err = registerHalf(ctx, id, bHalf, expires)
+		}
+		reg <- escrow{a, tok, err}
+	}()
 	driveID := id // the local test backend keeps copies by this name
 	if !b.IsLocal() {
 		if driveID, err = ops.ReserveID(ctx); err != nil {
+			if r := <-reg; r.err == nil {
+				_ = revokeHalf(ctx, ShareInfo{ID: id, Escrow: true, RevokeToken: r.tok})
+			}
 			return nil, fmt.Errorf("reserve the share link: %w", err)
 		}
 	}
-	now := time.Now().UTC()
+	// Every link expires on the server: the link holds half the key and
+	// the service the other half. Without the service there is no link.
+	// Nothing has been uploaded or recorded yet (a reserved ID costs
+	// nothing), so there is nothing to undo.
+	r := <-reg
+	if r.err != nil {
+		if ctx.Err() != nil {
+			return nil, ctx.Err()
+		}
+		log.Printf("share: the link service refused or didn't answer: %v", r.err)
+		return nil, ErrLinkService
+	}
 	s := ShareInfo{
 		ID: id, Path: p, Name: name, Size: size, Dir: dir, DriveID: driveID,
-		URL:     ShareBase + "#" + driveID + "." + base64.RawURLEncoding.EncodeToString(key[:]),
-		Created: now, Expires: now.Add(ttl), State: SharePreparing,
-	}
-	if a, bHalf, err := share.Split(key); err == nil {
-		if tok, err := registerHalf(ctx, id, bHalf, s.Expires); err == nil {
-			s.URL = ShareBase + "#" + driveID + "." + id + "." + base64.RawURLEncoding.EncodeToString(a[:])
-			s.Escrow, s.RevokeToken = true, tok
-		}
+		URL:     ShareBase + "#" + driveID + "." + id + "." + base64.RawURLEncoding.EncodeToString(r.a[:]),
+		Created: now, Expires: expires, State: SharePreparing,
+		Escrow: true, RevokeToken: r.tok,
 	}
 	jobCtx, cancel := context.WithCancel(context.Background())
 	sharesMu.Lock()
@@ -567,8 +596,16 @@ func (e *Engine) RevokeShare(ctx context.Context, id string) error {
 
 	// Switch the link off first: it is quick, and kills the link even if
 	// removing the copy from Drive has to be retried.
-	_ = revokeHalf(ctx, *found)
-	if err := e.removeShareCopy(ctx, *found); err != nil {
+	// The two don't depend on each other, so the copy's removal doesn't
+	// wait behind a slow expiry service.
+	revoked := make(chan struct{})
+	go func() {
+		defer close(revoked)
+		_ = revokeHalf(ctx, *found)
+	}()
+	err = e.removeShareCopy(ctx, *found)
+	<-revoked
+	if err != nil {
 		return err
 	}
 	_, err = e.dropShares(map[string]bool{id: true})

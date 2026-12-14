@@ -25,7 +25,7 @@ struct MainWindowView: View {
                 OnboardingView()
             }
         }
-        .tint(Palette.ink)
+        .tint(Palette.accent)
         .frame(minWidth: 780, minHeight: 520)
     }
 
@@ -713,7 +713,7 @@ struct KeepPickerSheet: View {
             .padding(16)
         }
         .frame(width: 520, height: 500)
-        .tint(Palette.ink)
+        .tint(Palette.accent)
         .task(id: "\(folder)|\(query)") {
             if !query.isEmpty { try? await Task.sleep(nanoseconds: 200_000_000) }
             guard !Task.isCancelled else { return }

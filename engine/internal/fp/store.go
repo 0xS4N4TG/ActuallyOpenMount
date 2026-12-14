@@ -540,6 +540,28 @@ func (s *Store) All(page string, limit int) ([]*Record, string, error) {
 	return out, next, err
 }
 
+// Each calls fn with every item in the drive (not the bin, the root or
+// the bin itself) until fn returns false. It is one read of the local
+// store: no network.
+func (s *Store) Each(fn func(r *Record) bool) error {
+	return s.db.View(func(tx *bolt.Tx) error {
+		c := tx.Bucket(bItems).Cursor()
+		for k, v := c.First(); k != nil; k, v = c.Next() {
+			var r Record
+			if err := json.Unmarshal(v, &r); err != nil {
+				return err
+			}
+			if r.ID == RootID || r.ID == TrashID || r.Parent == TrashID {
+				continue
+			}
+			if !fn(&r) {
+				return nil
+			}
+		}
+		return nil
+	})
+}
+
 // ByDriveID returns the record for a Drive object ID.
 func (s *Store) ByDriveID(driveID string) (*Record, error) {
 	var r *Record

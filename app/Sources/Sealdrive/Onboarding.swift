@@ -18,8 +18,7 @@ struct OnboardingView: View {
                 HStack(spacing: 6) {
                     Text("Signed in as \(a.email)").foregroundStyle(Color.white.opacity(0.55))
                     Button("Use another account") { Task { await model.signOut() } }
-                        .buttonStyle(.link)
-                        .foregroundStyle(Theme.accent)
+                        .buttonStyle(TextLinkStyle())
                 }
                 .font(.system(size: 11.5))
                 .padding(.bottom, 16)
@@ -52,7 +51,7 @@ struct OnboardingView: View {
                 Text("Lockling couldn't start").font(.system(size: 18, weight: .semibold))
                 Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
-                Button("Try Again") { Task { await model.resume() } }.buttonStyle(.borderedProminent)
+                Button("Try Again") { Task { await model.resume() } }.glassButton(prominent: true)
             }
         case .signedOut:
             WelcomeStep()
@@ -102,7 +101,7 @@ private struct TurnOnFinderStep: View {
                 .font(.system(size: 12)).multilineTextAlignment(.center).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Button("Open System Settings") { model.finder.openSystemSettings() }
-                .buttonStyle(.borderedProminent).controlSize(.large)
+                .glassButton(prominent: true).controlSize(.large)
             FinderStatusLine()
             ErrorLine(text: model.message)
         }
@@ -159,7 +158,7 @@ private struct WelcomeStep: View {
                 Label("Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
                     .frame(maxWidth: 260)
             }
-            .buttonStyle(.borderedProminent).controlSize(.large)
+            .glassButton(prominent: true).controlSize(.large)
             ErrorLine(text: model.message)
             Text("Free and open source under the GPL-3.0 licence.").font(.system(size: 11)).foregroundStyle(.secondary)
         }
@@ -167,7 +166,7 @@ private struct WelcomeStep: View {
 
     private func feature(_ icon: String, _ text: String) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: icon).foregroundStyle(Theme.accent).frame(width: 20)
+            Image(systemName: icon).foregroundStyle(.secondary).frame(width: 20)
             Text(text).font(.system(size: 13))
         }
     }
@@ -236,7 +235,7 @@ struct PasswordFields: View {
     private var strengthBar: some View {
         HStack(spacing: 3) {
             ForEach(0..<4) { i in
-                Capsule().fill(i < score ? (strength?.ok == true ? Theme.accent : Theme.warn) : Color.secondary.opacity(0.2))
+                Capsule().fill(i < score ? (strength?.ok == true ? Palette.ink : Theme.warn) : Color.secondary.opacity(0.2))
                     .frame(width: 22, height: 4)
             }
         }
@@ -272,7 +271,7 @@ private struct CreatePasswordStep: View {
                 Spacer()
                 if model.working { ProgressView().controlSize(.small) }
                 Button("Continue") { Task { await model.createVault(password: password) } }
-                    .buttonStyle(.borderedProminent)
+                    .glassButton(prominent: true)
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.working || !ready)
             }
@@ -293,7 +292,7 @@ struct RecoveryKeyView: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(Theme.accent)
+            Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(.secondary)
             Text(title).font(.system(size: 20, weight: .semibold))
             Text(subtitle).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
@@ -321,7 +320,7 @@ struct RecoveryKeyView: View {
             HStack {
                 Spacer()
                 Button("Continue", action: onDone)
-                    .buttonStyle(.borderedProminent)
+                    .glassButton(prominent: true)
                     .keyboardShortcut(.defaultAction)
                     .disabled(!saved)
             }
@@ -364,11 +363,11 @@ private struct UnlockStep: View {
                 .onSubmit { unlock() }
             ErrorLine(text: model.message)
             HStack {
-                Button("Forgot password?") { model.message = nil; model.phase = .recover }.buttonStyle(.link)
+                Button("Forgot password?") { model.message = nil; model.phase = .recover }.buttonStyle(TextLinkStyle())
                 Spacer()
                 if model.working { ProgressView().controlSize(.small) }
                 Button("Unlock") { unlock() }
-                    .buttonStyle(.borderedProminent)
+                    .glassButton(prominent: true)
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.working || password.isEmpty)
             }
@@ -390,7 +389,7 @@ private struct RecoverStep: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(Theme.accent)
+            Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(.secondary)
             Text("Use your recovery key").font(.system(size: 20, weight: .semibold))
             Text("Type the 32-character key you saved when you set up Lockling. Case and dashes don't matter. Then choose a new password.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -400,11 +399,11 @@ private struct RecoverStep: View {
             PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             ErrorLine(text: model.message)
             HStack {
-                Button("Back") { model.message = nil; model.phase = .unlock }.buttonStyle(.link)
+                Button("Back") { model.message = nil; model.phase = .unlock }.buttonStyle(TextLinkStyle())
                 Spacer()
                 if model.working { ProgressView().controlSize(.small) }
                 Button("Unlock") { Task { await model.recover(recoveryKey: key, newPassword: password) } }
-                    .buttonStyle(.borderedProminent)
+                    .glassButton(prominent: true)
                     .keyboardShortcut(.defaultAction)
                     .disabled(model.working || key.count < 32 || !ready)
             }
@@ -412,6 +411,17 @@ private struct RecoverStep: View {
     }
 }
 
+/// A text button in the label colour with an underline, instead of the
+/// system's blue link style.
+struct TextLinkStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .underline()
+            .foregroundStyle(.primary)
+            .opacity(configuration.isPressed ? 0.6 : 0.85)
+            .contentShape(Rectangle())
+    }
+}
 
 /// Copies a secret so clipboard managers and Universal Clipboard are told to
 /// skip it, and clears it again after a minute if it's still there.

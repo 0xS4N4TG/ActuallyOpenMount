@@ -28,7 +28,6 @@ import (
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/walk"
-	"github.com/rclone/rclone/vfs"
 )
 
 // Config is sent by the app on stdin when it starts the engine.
@@ -64,9 +63,10 @@ type Engine struct {
 	// restore and delete-forever only accept those.
 	trashIDs map[string]bool
 
-	idxMu   sync.Mutex
-	idx     []SearchHit
-	idxTime time.Time
+	idxMu     sync.Mutex
+	idx       []SearchHit
+	idxTime   time.Time
+	idxAnchor string // item-store anchor idx was built at; "" when it came from a Drive listing
 
 	// man is the integrity manifest of the connected drive.
 	man        *integrity.Manifest
@@ -85,6 +85,45 @@ type Engine struct {
 	shareDirMu sync.Mutex
 	shareDirID string
 	shareHold  func(id string)
+
+	// trackerWrap lets tests put something (a slow network, a counter)
+	// between the drive and the integrity list.
+	trackerWrap func(gate.Tracker) gate.Tracker
+
+	binSync, allSync coalesce
+}
+
+// coalesce runs a background refresh at most once at a time. Asking again
+// while it runs makes it run once more when it finishes, however many
+// times it was asked: emptying a bin of 500 items is then two listings of
+// the bin, not 500 at once.
+type coalesce struct {
+	mu             sync.Mutex
+	running, again bool
+}
+
+func (c *coalesce) run(fn func()) {
+	c.mu.Lock()
+	if c.running {
+		c.again = true
+		c.mu.Unlock()
+		return
+	}
+	c.running = true
+	c.mu.Unlock()
+	go func() {
+		for {
+			fn()
+			c.mu.Lock()
+			if !c.again {
+				c.running = false
+				c.mu.Unlock()
+				return
+			}
+			c.again = false
+			c.mu.Unlock()
+		}
+	}()
 }
 
 // New makes an engine.
@@ -626,7 +665,11 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	}
 	cacheDir := filepath.Join(e.cfg.CacheDir, vf.VaultID)
 	t0 = time.Now()
-	st, err := storage.Open(context.Background(), b, m, e.ctl, storage.Options{CacheDir: cacheDir, CacheMaxSize: size, CacheMaxAge: stagingMaxAge, Tracker: man})
+	var tracker gate.Tracker = man
+	if e.trackerWrap != nil {
+		tracker = e.trackerWrap(man)
+	}
+	st, err := storage.Open(context.Background(), b, m, e.ctl, storage.Options{CacheDir: cacheDir, CacheMaxSize: size, CacheMaxAge: stagingMaxAge, Tracker: tracker})
 	step("open drive", t0)
 	if err != nil {
 		return fail(err)
@@ -668,17 +711,28 @@ func (e *Engine) writerID() string {
 }
 
 func (e *Engine) manifestOptions(ctx context.Context, b *storage.Backend, m vault.MasterKey, vf *vault.File) (integrity.Options, error) {
+	// Opening the app folder and looking for data are separate Drive
+	// round trips; do them side by side.
+	type dataCheck struct {
+		fresh bool
+		err   error
+	}
+	checked := make(chan dataCheck, 1)
+	go func() {
+		var c dataCheck
+		if top, err := b.Top(ctx); err == nil {
+			has, err := storage.HasData(ctx, top)
+			c.fresh, c.err = !has && err == nil, err
+		}
+		checked <- c
+	}()
 	base, err := b.AppData(ctx)
+	c := <-checked
 	if err != nil {
 		return integrity.Options{}, err
 	}
-	fresh := false
-	if top, err := b.Top(ctx); err == nil {
-		has, err := storage.HasData(ctx, top)
-		if err != nil {
-			return integrity.Options{}, err
-		}
-		fresh = !has
+	if c.err != nil {
+		return integrity.Options{}, c.err
 	}
 	return integrity.Options{
 		Store:    storage.ManifestStore{F: base},
@@ -686,7 +740,7 @@ func (e *Engine) manifestOptions(ctx context.Context, b *storage.Backend, m vaul
 		VaultID:  vf.VaultID,
 		StateDir: e.cfg.SupportDir,
 		Writer:   e.writerID(),
-		Fresh:    fresh,
+		Fresh:    c.fresh,
 	}, nil
 }
 
@@ -932,12 +986,16 @@ func (e *Engine) List(p string) ([]FileInfo, error) {
 	if err != nil {
 		return nil, err
 	}
+	t, _ := e.fpTreeOrErr()
 	out := make([]FileInfo, 0, len(infos))
 	for _, fi := range infos {
 		if fp.Junk(fi.Name()) {
 			continue
 		}
 		full := path.Join(p, fi.Name())
+		if t != nil && t.Buried(full) {
+			continue // deleted a moment ago; Drive is still catching up
+		}
 		f := FileInfo{Name: fi.Name(), Path: full, IsDir: fi.IsDir(), Size: fi.Size(), Modified: fi.ModTime(), Offline: e.isPinned(full)}
 		if !fi.IsDir() {
 			f.OnMac = int64(st.CachedBytes(full))
@@ -955,48 +1013,116 @@ func (e *Engine) List(p string) ([]FileInfo, error) {
 
 // Delete moves a file or folder to Recently Deleted.
 func (e *Engine) Delete(p string) error {
-	st, err := e.stackOrErr()
+	failed, err := e.DeleteMany(context.Background(), []string{p})
 	if err != nil {
 		return err
 	}
-	p = clean(p)
-	if p == "" {
-		return errors.New("can't delete the whole drive")
+	if len(failed) > 0 {
+		return failed[0].err
 	}
-	n, err := st.VFS.Stat(p)
-	if err != nil {
-		return err
-	}
-	if n.IsDir() {
-		if err := removeAll(st.VFS, p); err != nil {
-			return err
-		}
-	} else if err := st.VFS.Remove(p); err != nil {
-		return err
-	}
-	e.invalidateIndex()
-	e.fpResync(p)
-	e.fpSyncBin()
 	return nil
 }
 
-func removeAll(v *vfs.VFS, p string) error {
-	infos, err := v.ReadDir(p)
+// DeleteFailure is one path DeleteMany couldn't delete.
+type DeleteFailure struct {
+	Path  string `json:"path"`
+	Error string `json:"error"`
+	err   error
+}
+
+// DeleteMany moves files and folders to Recently Deleted.
+//
+// The items leave the item store first, in one step, so Finder and the
+// Files tab stop showing them at once. The Drive calls then run a few at
+// a time: a folder is one call (see fp.RemovePath), so deleting 26
+// folders is 26 calls spread over 8 workers, not one call per file inside
+// them one after another. The listings, the search index and the bin are
+// refreshed once at the end. It returns the paths that failed; the error
+// is for a request that couldn't start at all.
+func (e *Engine) DeleteMany(ctx context.Context, paths []string) ([]DeleteFailure, error) {
+	st, err := e.stackOrErr()
 	if err != nil {
-		return err
+		return nil, err
 	}
-	for _, fi := range infos {
-		c := path.Join(p, fi.Name())
-		if fi.IsDir() {
-			err = removeAll(v, c)
-		} else {
-			err = v.Remove(c)
+	// Clean, drop repeats, and drop anything inside a folder that is
+	// going too.
+	seen := map[string]bool{}
+	var want []string
+	for _, p := range paths {
+		p = clean(p)
+		if p == "" {
+			return nil, badRequest{errors.New("can't delete the whole drive")}
 		}
-		if err != nil {
-			return err
+		if !seen[p] {
+			seen[p] = true
+			want = append(want, p)
 		}
 	}
-	return v.Remove(p)
+	sort.Strings(want)
+	var list []string
+	for _, p := range want {
+		covered := false
+		for q := path.Dir(p); q != "." && q != "/" && q != ""; q = path.Dir(q) {
+			if seen[q] {
+				covered = true
+				break
+			}
+		}
+		if !covered {
+			list = append(list, p)
+		}
+	}
+	if len(list) == 0 {
+		return []DeleteFailure{}, nil
+	}
+
+	failed := []DeleteFailure{}
+	fail := func(p string, err error) {
+		failed = append(failed, DeleteFailure{Path: p, Error: err.Error(), err: err})
+	}
+	if t, terr := e.fpTreeOrErr(); terr == nil {
+		ids := make([]string, 0, len(list))
+		byID := map[string]string{}
+		for _, p := range list {
+			r, err := t.Lookup(ctx, p)
+			if err != nil {
+				if errors.Is(err, fp.ErrNoSuchItem) {
+					err = fs.ErrorObjectNotFound
+				}
+				fail(p, err)
+				continue
+			}
+			ids = append(ids, r.ID)
+			byID[r.ID] = p
+		}
+		for id, err := range t.TrashMany(ctx, ids) {
+			fail(byID[id], err)
+		}
+	} else {
+		// No item store (it failed to open): remove through the VFS.
+		sem := make(chan struct{}, 8)
+		var (
+			wg sync.WaitGroup
+			mu sync.Mutex
+		)
+		for _, p := range list {
+			wg.Add(1)
+			go func(p string) {
+				defer wg.Done()
+				if err := fp.RemovePath(ctx, st.VFS, p, sem); err != nil {
+					mu.Lock()
+					fail(p, err)
+					mu.Unlock()
+				}
+			}(p)
+		}
+		wg.Wait()
+	}
+	sort.Slice(failed, func(i, j int) bool { return failed[i].Path < failed[j].Path })
+	e.invalidateIndex()
+	e.fpResync(list...)
+	e.fpSyncBin()
+	return failed, nil
 }
 
 // ---- search (Quick search) ---------------------------------------------
@@ -1012,13 +1138,35 @@ type SearchHit struct {
 func (e *Engine) invalidateIndex() {
 	e.idxMu.Lock()
 	e.idxTime = time.Time{}
+	e.idx = nil
 	e.idxMu.Unlock()
 }
 
 func (e *Engine) index(ctx context.Context) ([]SearchHit, error) {
 	e.idxMu.Lock()
 	defer e.idxMu.Unlock()
-	if time.Since(e.idxTime) < 2*time.Minute && e.idx != nil {
+	// Once the whole drive has been listed, the item store on this Mac
+	// knows every name and is kept current, so search reads it instead
+	// of listing Google Drive again. It is rebuilt only when the store's
+	// change anchor moves.
+	if t, err := e.fpTreeOrErr(); err == nil && t.FullSynced() {
+		anchor := t.S.Anchor()
+		if e.idx != nil && e.idxAnchor == anchor {
+			return e.idx, nil
+		}
+		hits := []SearchHit{}
+		err := t.S.Each(func(r *fp.Record) bool {
+			if !fp.Junk(r.Name) {
+				hits = append(hits, SearchHit{Name: r.Name, Path: r.Path, IsDir: r.Dir, Size: r.Size})
+			}
+			return true
+		})
+		if err == nil {
+			e.idx, e.idxAnchor, e.idxTime = hits, anchor, time.Now()
+			return hits, nil
+		}
+	}
+	if time.Since(e.idxTime) < 2*time.Minute && e.idx != nil && e.idxAnchor == "" {
 		return e.idx, nil
 	}
 	st, err := e.stackOrErr()
@@ -1029,6 +1177,9 @@ func (e *Engine) index(ctx context.Context) ([]SearchHit, error) {
 	err = walk.ListR(ctx, st.Crypt, "", false, -1, walk.ListAll, func(entries fs.DirEntries) error {
 		for _, en := range entries {
 			h := SearchHit{Name: path.Base(en.Remote()), Path: en.Remote()}
+			if fp.Junk(h.Name) {
+				continue
+			}
 			switch x := en.(type) {
 			case fs.Directory:
 				h.IsDir = true
@@ -1042,8 +1193,42 @@ func (e *Engine) index(ctx context.Context) ([]SearchHit, error) {
 	if err != nil {
 		return nil, err
 	}
-	e.idx, e.idxTime = hits, time.Now()
+	e.idx, e.idxAnchor, e.idxTime = hits, "", time.Now()
 	return hits, nil
+}
+
+// DriveStats is what the Overview's chart is drawn from.
+type DriveStats struct {
+	Files   int              `json:"files"`
+	Folders int              `json:"folders"`
+	Bytes   int64            `json:"bytes"`
+	ByExt   map[string]int64 `json:"byExt"` // bytes per lower-case extension ("" for none)
+	// Complete is false until the whole drive has been listed since the
+	// engine started; the numbers are then from the last run.
+	Complete bool `json:"complete"`
+}
+
+// Stats adds up the drive from the item store on this Mac. The app used
+// to walk the drive folder by folder over the network for this.
+func (e *Engine) Stats() (DriveStats, error) {
+	t, err := e.fpTreeOrErr()
+	if err != nil {
+		return DriveStats{}, err
+	}
+	out := DriveStats{ByExt: map[string]int64{}, Complete: t.FullSynced()}
+	err = t.S.Each(func(r *fp.Record) bool {
+		switch {
+		case fp.Junk(r.Name):
+		case r.Dir:
+			out.Folders++
+		default:
+			out.Files++
+			out.Bytes += r.Size
+			out.ByExt[strings.ToLower(strings.TrimPrefix(path.Ext(r.Name), "."))] += r.Size
+		}
+		return true
+	})
+	return out, err
 }
 
 // Search finds files and folders whose name contains q.
@@ -1114,8 +1299,17 @@ func (e *Engine) Trash(ctx context.Context) ([]DeletedItem, error) {
 	if err != nil {
 		return nil, err
 	}
+	// Drive lists a deleted folder and, separately, everything that was
+	// in it. Show the folder only: restoring it brings the rest back.
+	inBin := make(map[string]bool, len(items))
+	for _, it := range items {
+		inBin[it.ID] = true
+	}
 	out := []DeletedItem{}
 	for _, it := range items {
+		if it.ParentID != "" && inBin[it.ParentID] {
+			continue
+		}
 		var name string
 		var derr error
 		if it.IsFolder {
@@ -1414,14 +1608,37 @@ func (e *Engine) Offline() []string {
 // app then asks macOS to download it; Finder shows the same state as
 // Keep Downloaded.
 func (e *Engine) SetOffline(p string, keep bool) error {
+	_, failed, err := e.SetOfflineMany(context.Background(), []string{p}, keep)
+	if err == nil && len(failed) > 0 {
+		err = failed[0].err
+	}
+	return err
+}
+
+// OfflineItem is a path SetOfflineMany changed and its Finder item ID.
+type OfflineItem struct {
+	Path string `json:"path"`
+	ID   string `json:"id"`
+}
+
+// SetOfflineMany does SetOffline for many paths in one request and hands
+// back each item's Finder ID, so the app doesn't look them up one by one.
+func (e *Engine) SetOfflineMany(ctx context.Context, paths []string, keep bool) ([]OfflineItem, []DeleteFailure, error) {
 	t, err := e.fpTreeOrErr()
 	if err != nil {
-		return err
+		return nil, nil, err
 	}
-	r, err := t.Lookup(context.Background(), clean(p))
-	if err != nil {
-		return err
+	done, failed := []OfflineItem{}, []DeleteFailure{}
+	for _, p := range paths {
+		r, err := t.Lookup(ctx, clean(p))
+		if err == nil {
+			_, err = t.SetPinned(r.ID, keep)
+		}
+		if err != nil {
+			failed = append(failed, DeleteFailure{Path: p, Error: err.Error(), err: err})
+			continue
+		}
+		done = append(done, OfflineItem{Path: p, ID: r.ID})
 	}
-	_, err = t.SetPinned(r.ID, keep)
-	return err
+	return done, failed, nil
 }

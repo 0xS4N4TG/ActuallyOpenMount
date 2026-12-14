@@ -2,12 +2,14 @@ package engine
 
 import (
 	"bytes"
+	"context"
 	"encoding/json"
 	"net/http"
 	"net/http/httptest"
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -15,9 +17,26 @@ import (
 )
 
 func init() {
+	// Tests never talk to the real expiry service. This one always says
+	// yes and remembers each link's half, so keyFromURL can put a key
+	// back together; a test that wants more puts a fakeWorker in KeyAPI.
+	KeyAPI = httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		if r.Method == "POST" && r.URL.Path == "/api/k" {
+			var in struct{ ID, Half string }
+			if json.NewDecoder(r.Body).Decode(&in) == nil {
+				testHalves.Store(in.ID, in.Half)
+			}
+			w.WriteHeader(201)
+			return
+		}
+		w.WriteHeader(204)
+	})).URL + "/api"
 	vault.DefaultKDF = vault.KDFParams{Time: 1, Memory: 8 * 1024, Threads: 1}
 	vault.KDFTarget = 0
 }
+
+// testHalves is every key half a test's expiry service was given, by share ID.
+var testHalves sync.Map
 
 type client struct {
 	t   *testing.T
@@ -123,6 +142,14 @@ func TestEngineFlow(t *testing.T) {
 	var files []FileInfo
 	if code := c.do("GET", "/files?path=Projects", nil, &files); code != 200 || len(files) != 2 || !files[0].IsDir {
 		t.Fatalf("list: %d %+v", code, files)
+	}
+	// Search reads the item store, which Finder's writes and the change
+	// watcher keep current. This test wrote straight to the VFS, so list
+	// the drive into the store first.
+	if tr, err := e.fpTreeOrErr(); err != nil {
+		t.Fatal(err)
+	} else if err := tr.SyncAll(context.Background()); err != nil {
+		t.Fatal(err)
 	}
 	var hits []SearchHit
 	c.do("GET", "/search?q=reel", nil, &hits)

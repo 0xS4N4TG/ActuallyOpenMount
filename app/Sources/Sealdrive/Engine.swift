@@ -105,6 +105,30 @@ struct FinderItem: Codable {
     var pinned: Bool
 }
 
+/// The answer to a request about many paths: the ones that didn't work,
+/// and for Keep on This Mac the Finder ID of each one that did.
+struct BatchResult: Codable {
+    struct Failure: Codable {
+        var path: String
+        var error: String
+    }
+    struct Item: Codable {
+        var path: String
+        var id: String
+    }
+    var failed: [Failure]?
+    var items: [Item]?
+}
+
+/// GET /stats: the drive added up from the engine's item list.
+struct DriveTotals: Codable {
+    var files: Int
+    var folders: Int
+    var bytes: Int64
+    var byExt: [String: Int64]?
+    var complete: Bool
+}
+
 struct SignInResult: Codable {
     var token: String
     var account: Account?

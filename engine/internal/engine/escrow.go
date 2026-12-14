@@ -8,7 +8,9 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
+	"net"
 	"net/http"
 	"os"
 	"strings"
@@ -29,16 +31,36 @@ var KeyAPI = func() string {
 	return "https://actuallyopenmount.space/api"
 }()
 
-// keyAPITimeout bounds each call to the expiry service, so sharing never
-// waits long on it.
-const keyAPITimeout = 8 * time.Second
+// keyAPITimeout bounds each call to the expiry service. Every link needs
+// the service (there is no link without server-side expiry), so when it
+// can't be reached sharing fails, and it must fail quickly: the service
+// is one small request and answers in a few hundred milliseconds when it
+// is up. A host that doesn't answer at all is given up on after
+// keyAPIDial.
+const (
+	keyAPITimeout = 4 * time.Second
+	keyAPIDial    = 2500 * time.Millisecond
+)
 
-var keyAPIClient = &http.Client{Timeout: keyAPITimeout}
+var keyAPIClient = &http.Client{
+	Timeout: keyAPITimeout,
+	Transport: &http.Transport{
+		Proxy:                 http.ProxyFromEnvironment,
+		DialContext:           (&net.Dialer{Timeout: keyAPIDial}).DialContext,
+		TLSHandshakeTimeout:   keyAPIDial,
+		ResponseHeaderTimeout: keyAPITimeout,
+		MaxIdleConns:          2,
+		IdleConnTimeout:       90 * time.Second,
+	},
+}
+
+// ErrLinkService means the expiry service couldn't take a new link, so no
+// link was made.
+var ErrLinkService = errors.New("Couldn't reach the Lockling link service. Check your connection and try again.")
 
 // registerHalf stores half (B) of share id's key with the expiry service.
 // It returns the revoke token the Mac keeps, which only it can use to turn
-// the entry off. Any failure means the share must fall back to a full-key
-// link.
+// the entry off. Any failure means no link is made (see Share).
 func registerHalf(ctx context.Context, id string, half *[share.KeySize]byte, expires time.Time) (string, error) {
 	var tok [32]byte
 	if _, err := rand.Read(tok[:]); err != nil {

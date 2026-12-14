@@ -17,27 +17,27 @@ struct SettingsTab: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Settings")
                         .font(.system(size: 20, weight: .bold))
-                        .foregroundStyle(.white)
+                        .foregroundStyle(.primary)
                     Text("Manage your Google Drive account, encryption keys, and Finder integration.")
                         .font(.system(size: 12))
-                        .foregroundStyle(Color.white.opacity(0.55))
+                        .foregroundStyle(.secondary)
                 }
 
                 // Account card
                 settingsCard(title: "Account") {
                     settingsRow("Google account", value: model.account?.email ?? "—")
                     if let a = model.account, !a.name.isEmpty {
-                        Divider().overlay(Theme.border)
+                        Divider()
                         settingsRow("Name", value: a.name)
                     }
                     if let a = model.account {
-                        Divider().overlay(Theme.border)
+                        Divider()
                         settingsRow(
                             "Google Drive used",
                             value: a.limitBytes > 0 ? "\(Fmt.bytes(a.usageBytes)) of \(Fmt.bytes(a.limitBytes))" : Fmt.bytes(a.usageBytes)
                         )
                     }
-                    Divider().overlay(Theme.border)
+                    Divider()
                     HStack {
                         Spacer()
                         GlassPillButton(title: "Sign Out…", icon: "rectangle.portrait.and.arrow.right") {
@@ -54,17 +54,17 @@ struct SettingsTab: View {
                 ) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Password").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
-                            Text("Encrypts your master key in Google Drive").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.48))
+                            Text("Password").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+                            Text("Encrypts your master key in Google Drive").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         GlassPillButton(title: "Change Password…") { showPassword = true }
                     }
-                    Divider().overlay(Theme.border)
+                    Divider()
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Recovery key").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
-                            Text("32-character backup key for account recovery").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.48))
+                            Text("Recovery key").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+                            Text("32-character backup key for account recovery").font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         GlassPillButton(title: "Make New Key…") { confirmNewKey = true }
@@ -78,7 +78,7 @@ struct SettingsTab: View {
                 ) {
                     HStack {
                         VStack(alignment: .leading, spacing: 3) {
-                            Text("Finder location").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                            Text("Finder location").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
                             FinderStatusLine()
                         }
                         Spacer()
@@ -98,12 +98,12 @@ struct SettingsTab: View {
                             .disabled(model.working || !model.status.connected)
                         }
                     }
-                    Divider().overlay(Theme.border)
+                    Divider()
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
-                            Text("Space on this Mac").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                            Text("Space on this Mac").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
                             Text("\(Fmt.bytes(model.finder.onMacBytes)) currently materialized")
-                                .font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.48))
+                                .font(.system(size: 11)).foregroundStyle(.secondary)
                         }
                         Spacer()
                         GlassPillButton(title: "Free Up Space…", icon: "sparkles") {
@@ -111,7 +111,7 @@ struct SettingsTab: View {
                         }
                         .disabled(model.working || model.finder.state != .on)
                     }
-                    Divider().overlay(Theme.border)
+                    Divider()
                     HStack {
                         Spacer()
                         Button("Remove Lockling from Finder…", role: .destructive) { confirmRemove = true }
@@ -128,14 +128,14 @@ struct SettingsTab: View {
                     Toggle(isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) })) {
                         Text("Open Lockling at login")
                             .font(.system(size: 13, weight: .medium))
-                            .foregroundStyle(.white)
+                            .foregroundStyle(.primary)
                     }
                     .toggleStyle(.switch)
-                    Divider().overlay(Theme.border)
+                    Divider()
                     settingsRow("Quick search shortcut", value: "⌃⌥O")
-                    Divider().overlay(Theme.border)
+                    Divider()
                     HStack {
-                        Text("Diagnostics").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                        Text("Diagnostics").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
                         Spacer()
                         GlassPillButton(title: "Show Engine Log", icon: "doc.text") {
                             NSWorkspace.shared.activateFileViewerSelecting([EngineClient.logURL])
@@ -149,7 +149,7 @@ struct SettingsTab: View {
                     footer: "Lockling encrypts your files on this Mac with rclone's crypt format and stores them in your own Google Drive."
                 ) {
                     settingsRow("Version", value: AppConfig.version)
-                    Divider().overlay(Theme.border)
+                    Divider()
                     settingsRow("Licence", value: "GPL-3.0, free and open source")
                 }
 
@@ -159,7 +159,6 @@ struct SettingsTab: View {
             .padding(.top, 26)
             .padding(.bottom, 28)
         }
-        .background(Theme.canvas)
         .sheet(isPresented: $showPassword) {
             ChangePasswordSheet().environmentObject(model)
         }
@@ -172,9 +171,8 @@ struct SettingsTab: View {
             }
             .padding(24)
             .frame(width: 520)
-            .background(Theme.canvas)
-            .preferredColorScheme(.dark)
-        }
+            .tint(Palette.accent)
+            }
         .alert("Make a new recovery key?", isPresented: $confirmNewKey) {
             Button("Make New Key") { Task { await makeKey() } }
             Button("Cancel", role: .cancel) {}
@@ -210,7 +208,7 @@ struct SettingsTab: View {
             Text(title.uppercased())
                 .font(.system(size: 10.5, weight: .bold))
                 .tracking(0.6)
-                .foregroundStyle(Color.white.opacity(0.42))
+                .foregroundStyle(.secondary)
                 .padding(.leading, 4)
             VStack(alignment: .leading, spacing: 11) {
                 content()
@@ -222,7 +220,7 @@ struct SettingsTab: View {
             if let footer {
                 Text(footer)
                     .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.46))
+                    .foregroundStyle(.secondary)
                     .padding(.horizontal, 4)
             }
         }
@@ -232,11 +230,11 @@ struct SettingsTab: View {
         HStack {
             Text(label)
                 .font(.system(size: 13, weight: .medium))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
             Spacer()
             Text(value)
                 .font(.system(size: 12.5))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(.secondary)
         }
     }
 
@@ -268,10 +266,10 @@ struct ChangePasswordSheet: View {
         VStack(alignment: .leading, spacing: 14) {
             Text("Change your Lockling password")
                 .font(.system(size: 16, weight: .bold))
-                .foregroundStyle(.white)
+                .foregroundStyle(.primary)
             Text("Your other Macs keep working. Use the new password the next time you set up a Mac.")
                 .font(.system(size: 12))
-                .foregroundStyle(Color.white.opacity(0.58))
+                .foregroundStyle(.secondary)
             PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             ErrorLine(text: error)
             HStack {
@@ -293,7 +291,6 @@ struct ChangePasswordSheet: View {
         }
         .padding(22)
         .frame(width: 430)
-        .background(Theme.canvas)
-        .preferredColorScheme(.dark)
+        .tint(Palette.accent)
     }
 }

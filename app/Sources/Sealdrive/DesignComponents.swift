@@ -43,12 +43,12 @@ extension View {
                         .fill(.ultraThinMaterial)
                         .overlay(
                             RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                                .fill(tint?.opacity(0.14) ?? Color.white.opacity(0.04))
+                                .fill(tint?.opacity(0.14) ?? Color.primary.opacity(0.03))
                         )
                 )
                 .overlay(
                     RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                        .strokeBorder(Color.white.opacity(0.11), lineWidth: 1)
+                        .strokeBorder(Color.primary.opacity(0.10), lineWidth: 1)
                 )
         }
     }
@@ -72,9 +72,9 @@ extension View {
                 .background(
                     Capsule()
                         .fill(.ultraThinMaterial)
-                        .overlay(Capsule().fill(tint?.opacity(0.18) ?? Color.white.opacity(0.06)))
+                        .overlay(Capsule().fill(tint?.opacity(0.18) ?? Color.primary.opacity(0.04)))
                 )
-                .overlay(Capsule().strokeBorder(Color.white.opacity(0.12), lineWidth: 1))
+                .overlay(Capsule().strokeBorder(Color.primary.opacity(0.10), lineWidth: 1))
         }
     }
 
@@ -92,12 +92,16 @@ extension View {
             .shadow(color: .black.opacity(0.28), radius: 14, y: 6)
     }
 
-    /// Elevated dark graphite bento card on `#1F1F1F` canvas.
+    /// A grouped-settings card: white on the light window, a slightly
+    /// lighter grey than the window on the dark one, with a hairline edge.
     func darkBentoCard(cornerRadius: CGFloat = 16) -> some View {
         self
             .background(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
-                    .fill(Theme.surface)
+                    .fill(Color(nsColor: NSColor(name: nil) { a in
+                        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+                            ? NSColor(white: 1, alpha: 0.06) : NSColor(white: 1, alpha: 1)
+                    }))
             )
             .overlay(
                 RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
@@ -133,16 +137,19 @@ struct GlassPillButton: View {
             .background(backgroundFill)
             .clipShape(Capsule())
             .overlay(Capsule().strokeBorder(borderColor, lineWidth: 1))
-            .scaleEffect(hovering ? 1.02 : 1.0)
+            .opacity(isEnabled ? 1 : 0.45)
+            .scaleEffect(hovering && isEnabled ? 1.02 : 1.0)
             .animation(.easeOut(duration: 0.14), value: hovering)
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
     }
 
+    @Environment(\.isEnabled) private var isEnabled
+
     private var foregroundColor: Color {
         if prominent { return Palette.onInk }
-        return lightSurface ? Theme.inkDark : Color.white.opacity(0.9)
+        return lightSurface ? Theme.inkDark : Color.primary
     }
 
     @ViewBuilder
@@ -152,13 +159,13 @@ struct GlassPillButton: View {
         } else if lightSurface {
             Capsule().fill(hovering ? Theme.lightCardSubtle : Color.black.opacity(0.06))
         } else {
-            Capsule().fill(hovering ? Color.white.opacity(0.14) : Color.white.opacity(0.08))
+            Capsule().fill(Color.primary.opacity(hovering ? 0.12 : 0.07))
         }
     }
 
     private var borderColor: Color {
-        if prominent { return Color.white.opacity(0.18) }
-        return lightSurface ? Color.black.opacity(0.08) : Color.white.opacity(0.10)
+        if prominent { return Color.primary.opacity(0.08) }
+        return lightSurface ? Color.black.opacity(0.08) : Color.primary.opacity(0.10)
     }
 }
 
@@ -171,7 +178,7 @@ struct OnMacPill: View {
     var body: some View {
         HStack(spacing: 5) {
             Circle()
-                .fill(bytes == 0 ? Theme.green : Theme.accent)
+                .fill(bytes == 0 ? Theme.green : Color.secondary)
                 .frame(width: 6, height: 6)
             Text("\(Fmt.bytes(bytes)) on Mac")
                 .font(.system(size: 11, weight: .semibold, design: .rounded))
@@ -192,21 +199,21 @@ struct OnMacPill: View {
         if bytes == 0 {
             return lightSurface ? Theme.greenInk : Theme.green
         }
-        return lightSurface ? Theme.inkDark : Color.white.opacity(0.88)
+        return lightSurface ? Theme.inkDark : Color.primary
     }
 
     private var pillBackground: Color {
         if bytes == 0 {
             return lightSurface ? Theme.green.opacity(0.14) : Theme.green.opacity(0.16)
         }
-        return lightSurface ? Color.black.opacity(0.06) : Color.white.opacity(0.09)
+        return lightSurface ? Color.black.opacity(0.06) : Color.primary.opacity(0.08)
     }
 
     private var pillBorder: Color {
         if bytes == 0 {
             return Theme.green.opacity(0.26)
         }
-        return lightSurface ? Color.black.opacity(0.08) : Color.white.opacity(0.10)
+        return lightSurface ? Color.black.opacity(0.08) : Color.primary.opacity(0.10)
     }
 }
 
@@ -259,11 +266,8 @@ struct TactileFolderCard: View {
                             .tracking(-0.3)
                             .lineLimit(1)
                             .truncationMode(.middle)
-                        Text(subtitle.uppercased())
-                            .font(.system(size: 11, weight: .medium, design: .monospaced))
-                            .tracking(1)
+                        countLine
                             .opacity(0.75)
-                            .lineLimit(1)
                             .contentTransition(.opacity)
                     }
                     .foregroundStyle(text)
@@ -295,6 +299,25 @@ struct TactileFolderCard: View {
         .onTapGesture(count: 2) { onOpen() }
         .accessibilityElement(children: .combine)
         .accessibilityLabel("\(name), folder, \(subtitle)")
+    }
+
+    /// "14 FILES · 2 FOLDERS" at the wide tracking when it fits, else
+    /// tighter and a point smaller, and only then scaled down a little:
+    /// never cut off with an ellipsis at the narrowest grid width.
+    private var countLine: some View {
+        let t = subtitle.uppercased()
+        return ViewThatFits(in: .horizontal) {
+            Text(t)
+                .font(.system(size: 11, weight: .medium, design: .monospaced))
+                .tracking(1)
+                .lineLimit(1)
+                .fixedSize()
+            Text(t)
+                .font(.system(size: 10, weight: .medium, design: .monospaced))
+                .tracking(0.2)
+                .lineLimit(1)
+                .minimumScaleFactor(0.75)
+        }
     }
 
     private var paper: some View {

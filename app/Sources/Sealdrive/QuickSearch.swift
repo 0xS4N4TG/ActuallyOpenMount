@@ -208,7 +208,7 @@ struct QuickSearchView: View {
         .frame(width: QuickSearchPanel.size.width, height: QuickSearchPanel.size.height)
         .liquidGlassSurface(cornerRadius: 22)
         .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
-        .tint(Palette.ink)
+        .tint(Palette.accent)
         .onAppear { focused = true }
     }
 

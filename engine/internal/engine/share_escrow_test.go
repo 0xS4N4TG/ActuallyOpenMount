@@ -6,6 +6,7 @@ import (
 	"encoding/base64"
 	"encoding/hex"
 	"encoding/json"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"os"
@@ -59,6 +60,7 @@ func newFakeWorker(t *testing.T) *fakeWorker {
 				return
 			}
 			f.rows[in.ID] = fakeRow{in.Half, in.Expires, in.RevokeHash}
+			testHalves.Store(in.ID, in.Half)
 			w.WriteHeader(201)
 		case r.Method == "POST" && strings.HasPrefix(r.URL.Path, "/api/k/") && strings.HasSuffix(r.URL.Path, "/revoke"):
 			id := strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/api/k/"), "/revoke")
@@ -206,11 +208,46 @@ func mustSharesFile(t *testing.T, c client, cfg Config) string {
 	return m[0]
 }
 
-// When the service is down, or refuses, sharing still works: the link falls
-// back to the old format with the whole key.
-func TestShareEscrowFallsBack(t *testing.T) {
+// leftovers lists what a failed share left behind: share records, and
+// copies in the shares folder of the "cloud".
+func leftovers(t *testing.T, c client, cfg Config) (records int, copies []string) {
+	t.Helper()
+	var list []ShareInfo
+	c.do("GET", "/shares", nil, &list)
+	_ = filepath.WalkDir(filepath.Join(cfg.LocalDir, "Sealdrive", "shares"), func(p string, d os.DirEntry, err error) error {
+		if err == nil && !d.IsDir() {
+			copies = append(copies, p)
+		}
+		return nil
+	})
+	return len(list), copies
+}
+
+// Every link expires on the server, so when the service is down, hangs or
+// refuses there is no link at all: a clear error, quickly, and nothing
+// left behind (no record, no copy uploading). Old whole-key links are no
+// longer made.
+func TestShareNeedsTheLinkService(t *testing.T) {
+	hang := func(f *fakeWorker) {
+		ln, err := net.Listen("tcp", "127.0.0.1:0")
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { ln.Close() })
+		go func() {
+			for {
+				c, err := ln.Accept()
+				if err != nil {
+					return
+				}
+				defer c.Close() // held open, never answered
+			}
+		}()
+		KeyAPI = "http://" + ln.Addr().String() + "/api"
+	}
 	cases := map[string]func(*fakeWorker){
 		"down":      func(f *fakeWorker) { f.Close() },
+		"hanging":   hang,
 		"error":     func(f *fakeWorker) { f.status = 500 },
 		"duplicate": func(f *fakeWorker) { f.status = 409 },
 	}
@@ -219,26 +256,25 @@ func TestShareEscrowFallsBack(t *testing.T) {
 			fw := newFakeWorker(t)
 			setup(fw)
 			_, c, cfg := connectTest(t)
-			sh := shareOne(t, c, 1)
-			if got := waitShare(t, c, sh.ID); got.State != ShareReady {
-				t.Fatalf("share: %+v", got)
+			if code, _, b := c.raw("PUT", "/fp/content?parent=root&name=esc.txt", strings.NewReader("hello escrow"), nil); code != 200 {
+				t.Fatalf("create: %d %s", code, b)
 			}
-			if sh.Escrow || sh.RevokeToken != "" {
-				t.Fatalf("fallback share claims escrow: %+v", sh)
+			waitUploads(t, c)
+			var out struct{ Error, Kind, URL string }
+			start := time.Now()
+			code := c.do("POST", "/share", map[string]any{"path": "esc.txt", "hours": 1}, &out)
+			took := time.Since(start)
+			if code != 503 || out.Kind != "linkService" || out.URL != "" || !strings.Contains(out.Error, "link service") {
+				t.Fatalf("share with the service %s: %d %+v", name, code, out)
 			}
-			frag := sh.URL[strings.Index(sh.URL, "#")+1:]
-			if strings.Count(frag, ".") != 1 {
-				t.Fatalf("fallback link %q should be driveID.key", frag)
+			if took > keyAPITimeout+time.Second {
+				t.Fatalf("the error took %v", took)
 			}
-			driveID, key := keyFromURL(t, sh.URL)
-			if driveID != sh.DriveID {
-				t.Fatalf("drive id %q", driveID)
+			time.Sleep(200 * time.Millisecond) // anything started in the background would show by now
+			if n, copies := leftovers(t, c, cfg); n != 0 || len(copies) != 0 {
+				t.Fatalf("left behind: %d records, copies %v", n, copies)
 			}
-			opensWith(t, cfg, sh, &key)
-			// Turning it off still works with the service unreachable.
-			if code := c.do("POST", "/share/revoke", map[string]string{"id": sh.ID}, nil); code != 200 {
-				t.Fatalf("revoke: %d", code)
-			}
+			t.Logf("service %s: error after %v", name, took.Round(time.Millisecond))
 		})
 	}
 }

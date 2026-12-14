@@ -206,6 +206,15 @@ final class EngineAPI: @unchecked Sendable {
             return NSFileProviderError(.filenameCollision)
         case (_, "noRoom"), (507, _):
             return NSFileProviderError(.insufficientQuota)
+        case (_, "linkService"):
+            // Copy Lockling Link with the link service unreachable: no link
+            // was made. Finder shows this text; choosing the action again
+            // is the retry.
+            return NSError(domain: NSCocoaErrorDomain, code: NSUserCancelledError + 1_000_000, userInfo: [
+                NSLocalizedDescriptionKey: "No link was copied",
+                NSLocalizedRecoverySuggestionErrorKey: "Lockling couldn't reach its link service, so it didn't make a link. Your file is fine. Check your connection, then choose Copy Lockling Link again.",
+                NSLocalizedFailureReasonErrorKey: "Lockling couldn't reach its link service.",
+            ])
         case (_, "notAuthenticated"), (_, "notConnected"), (401, _), (503, _):
             return NSFileProviderError(.notAuthenticated)
         case (_, "integrity"), (422, _):

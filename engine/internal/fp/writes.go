@@ -8,9 +8,13 @@ import (
 	"os"
 	"path"
 	"strings"
+	"sync"
 	"time"
 
+	"github.com/rclone/rclone/fs"
+	"github.com/rclone/rclone/fs/rc"
 	"github.com/rclone/rclone/vfs"
+	"github.com/rclone/rclone/vfs/vfscache/writeback"
 	bolt "go.etcd.io/bbolt"
 )
 
@@ -192,10 +196,22 @@ func (t *Tree) CreateFile(ctx context.Context, parent, name string, body io.Read
 	if err := t.writeFile(p, body, size, mod); err != nil {
 		return nil, err
 	}
-	if err := t.syncIDs(ctx, []string{dir.ID}, false); err != nil {
+	if err := t.noteWritten(ctx, dir, name); err != nil {
 		return nil, err
 	}
 	return t.S.ByPath(p)
+}
+
+// noteWritten records the one child of dir that was just written or made.
+// Listing the whole folder again after every new file made adding n files
+// to a folder cost n*n. Call with mu held.
+func (t *Tree) noteWritten(ctx context.Context, dir *Record, name string) error {
+	n, err := t.V.Stat(join(dir.Path, name))
+	if err != nil {
+		return err
+	}
+	_, err = t.apply([]listing{{rec: dir, entries: []entry{nodeEntry(ctx, n)}, partial: true}})
+	return err
 }
 
 // WriteContent replaces a file's content. When base isn't the current
@@ -223,7 +239,7 @@ func (t *Tree) WriteContent(ctx context.Context, id, base string, body io.Reader
 		if err := t.writeFile(p, body, size, mod); err != nil {
 			return nil, nil, err
 		}
-		if err := t.syncIDs(ctx, []string{dir.ID}, false); err != nil {
+		if err := t.noteWritten(ctx, dir, name); err != nil {
 			return nil, nil, err
 		}
 		c, err := t.S.ByPath(p)
@@ -236,35 +252,58 @@ func (t *Tree) WriteContent(ctx context.Context, id, base string, body io.Reader
 	if err := t.writeFile(cur.Path, body, size, mod); err != nil {
 		return nil, nil, err
 	}
-	if err := t.syncIDs(ctx, []string{dir.ID}, false); err != nil {
+	if err := t.noteWritten(ctx, dir, cur.Name); err != nil {
 		return nil, nil, err
 	}
 	r, err = t.bump(id, cur.Gen)
 	return r, nil, err
 }
 
-// MakeDir creates a folder, or returns the one already there.
+// MakeDir creates a folder, or returns the one already there. The Drive
+// call runs without mu, with the path held, so copying a folder tree into
+// Finder doesn't stop every other request for one round trip per folder.
 func (t *Tree) MakeDir(ctx context.Context, parent, name string) (*Record, error) {
 	if err := validName(name); err != nil {
 		return nil, err
 	}
 	t.mu.Lock()
 	t.writeGen++ // a sync listing taken before this is stale
+	var (
+		dir *Record
+		p   string
+		err error
+	)
+	for {
+		if dir, err = t.parentDir(parent); err != nil {
+			t.mu.Unlock()
+			return nil, err
+		}
+		p = join(dir.Path, name)
+		if !t.isHeld(p) {
+			break
+		}
+		t.held.Wait()
+	}
+	delete(t.tomb, p) // a new item at a just-deleted path is real
+	t.hold[p]++
+	t.mu.Unlock()
+
+	if n, serr := t.V.Stat(p); serr == nil {
+		if !n.IsDir() {
+			err = ErrExists
+		}
+	} else {
+		err = t.V.Mkdir(p, 0o700)
+	}
+
+	t.mu.Lock()
 	defer t.mu.Unlock()
-	dir, err := t.parentDir(parent)
+	t.writeGen++
+	t.unhold(p)
 	if err != nil {
 		return nil, err
 	}
-	p := join(dir.Path, name)
-	delete(t.tomb, p) // a new item at a just-deleted path is real
-	if n, err := t.V.Stat(p); err == nil {
-		if !n.IsDir() {
-			return nil, ErrExists
-		}
-	} else if err := t.V.Mkdir(p, 0o700); err != nil {
-		return nil, err
-	}
-	if err := t.syncIDs(ctx, []string{dir.ID}, false); err != nil {
+	if err := t.noteWritten(ctx, dir, name); err != nil {
 		return nil, err
 	}
 	return t.S.ByPath(p)
@@ -309,106 +348,377 @@ func (t *Tree) Update(ctx context.Context, id string, c ItemChange) (*Record, er
 		return cur, nil // renaming inside the bin isn't supported; keep as is
 	}
 
-	t.mu.Lock()
-	t.writeGen++ // a sync listing taken before this is stale
-	defer t.mu.Unlock()
 	if parent != cur.Parent || name != cur.Name {
-		dir, err := t.parentDir(parent)
-		if err != nil {
+		if err := t.move(id, parent, name); err != nil {
 			return nil, err
 		}
-		if dir.ID == cur.ID || strings.HasPrefix(dir.Path+"/", cur.Path+"/") {
-			return nil, errors.New("a folder can't go inside itself")
-		}
-		np := join(dir.Path, name)
-		if _, err := t.V.Stat(np); err == nil && !strings.EqualFold(np, cur.Path) {
-			return nil, ErrExists
-		}
-		if err := t.V.Rename(cur.Path, np); err != nil {
-			return nil, err
-		}
-		err = t.S.db.Update(func(tx *bolt.Tx) error {
-			r, err := getRecord(tx, id)
-			if err != nil {
-				return err
-			}
-			if err := unlink(tx, r); err != nil {
-				return err
-			}
-			old := r.Path
-			r.Parent, r.Name, r.Path = dir.ID, name, np
-			if err := putRecord(tx, r, old); err != nil {
-				return err
-			}
-			if r.Dir {
-				if err := repath(tx, r); err != nil {
-					return err
-				}
-			}
-			return journal(tx, r.ID, false)
-		})
-		if err != nil {
-			return nil, err
-		}
-		cur, err = t.S.Get(id)
-		if err != nil {
+		if cur, err = t.S.Get(id); err != nil {
 			return nil, err
 		}
 	}
-	if c.ModTime != nil && !cur.Dir && !c.ModTime.Equal(cur.ModTime) {
+	if c.ModTime != nil && !cur.Dir && cur.Parent != TrashID && !c.ModTime.Equal(cur.ModTime) {
+		// Setting the time is a Drive call for an uploaded file: no mu.
 		if n, err := t.V.Stat(cur.Path); err == nil {
 			_ = n.SetModTime(*c.ModTime)
 		}
-		if err := t.syncIDs(ctx, []string{cur.Parent}, false); err != nil {
+		t.mu.Lock()
+		t.writeGen++
+		err := error(nil)
+		if dir, derr := t.parentDir(cur.Parent); derr == nil {
+			if now, gerr := t.S.Get(id); gerr == nil && now.Parent == dir.ID {
+				err = t.noteWritten(ctx, dir, now.Name)
+			}
+		}
+		t.mu.Unlock()
+		if err != nil && !errors.Is(err, vfs.ENOENT) {
 			return nil, err
 		}
 	}
 	return t.S.Get(id)
 }
 
-func removeTree(v *vfs.VFS, p string) error {
-	n, err := v.Stat(p)
+// move renames or moves an item. Drive's move runs without mu: both the
+// old and the new path are held meanwhile, so listings leave the record
+// alone and a second change to it waits.
+func (t *Tree) move(id, parent, name string) error {
+	t.mu.Lock()
+	t.writeGen++ // a sync listing taken before this is stale
+	var (
+		dir    *Record
+		op, np string
+	)
+	for {
+		cur, err := t.S.Get(id)
+		if err == nil && cur.Parent == TrashID {
+			err = ErrNoSuchItem
+		}
+		if err == nil {
+			dir, err = t.parentDir(parent)
+		}
+		if err == nil && (dir.ID == cur.ID || strings.HasPrefix(dir.Path+"/", cur.Path+"/")) {
+			err = errors.New("a folder can't go inside itself")
+		}
+		if err != nil {
+			t.mu.Unlock()
+			return err
+		}
+		op, np = cur.Path, join(dir.Path, name)
+		if op == np {
+			t.mu.Unlock()
+			return nil // someone else already put it there
+		}
+		if !t.isHeld(op) && !t.isHeld(np) {
+			break
+		}
+		t.held.Wait()
+	}
+	if other, err := t.S.ByPath(np); err == nil && other.ID != id {
+		t.mu.Unlock()
+		return ErrExists
+	}
+	t.hold[op]++
+	t.hold[np]++
+	t.mu.Unlock()
+
+	var err error
+	if _, serr := t.V.Stat(np); serr == nil && !strings.EqualFold(np, op) {
+		err = ErrExists
+	} else if t.renameFn != nil {
+		err = t.renameFn(op, np)
+	} else {
+		err = t.V.Rename(op, np)
+	}
+
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.writeGen++
+	t.unhold(op, np)
+	if err != nil {
+		return err
+	}
+	return t.S.db.Update(func(tx *bolt.Tx) error {
+		r, err := getRecord(tx, id)
+		if err != nil || r.Parent == TrashID || r.Path != op {
+			return nil // changed under us; the next listing settles it
+		}
+		if err := unlink(tx, r); err != nil {
+			return err
+		}
+		r.Parent, r.Name, r.Path = dir.ID, name, np
+		if err := putRecord(tx, r, op); err != nil {
+			return err
+		}
+		if r.Dir {
+			if err := repath(tx, r); err != nil {
+				return err
+			}
+		}
+		return journal(tx, r.ID, false)
+	})
+}
+
+// removeWorkers is how many Drive calls a delete makes at once. Drive's
+// per-user quota takes that easily, and rclone's pacer backs off if not.
+const removeWorkers = 8
+
+// slot runs fn holding one of sem's slots.
+func slot(sem chan struct{}, fn func() error) error {
+	sem <- struct{}{}
+	defer func() { <-sem }()
+	return fn()
+}
+
+// uploadingUnder says whether a file at p or below it is waiting to upload
+// or uploading. When it can't tell, it says yes.
+func uploadingUnder(ctx context.Context, v *vfs.VFS, p string) bool {
+	if pendingUploads(v) == 0 {
+		return false
+	}
+	call := rc.Calls.Get("vfs/queue")
+	if call == nil {
+		return true
+	}
+	out, err := call.Fn(ctx, rc.Params{"fs": fs.ConfigString(v.Fs())})
+	if err != nil {
+		return true
+	}
+	q, ok := out["queue"].([]writeback.QueueInfo)
+	if !ok {
+		return true
+	}
+	for _, it := range q {
+		name := strings.Trim(it.Name, "/")
+		if p == "" || name == p || strings.HasPrefix(name, p+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+func pendingUploads(v *vfs.VFS) int {
+	dc, ok := v.Stats()["diskCache"].(rc.Params)
+	if !ok {
+		return 1 // unknown: assume busy
+	}
+	n := 0
+	for _, k := range []string{"uploadsInProgress", "uploadsQueued"} {
+		switch x := dc[k].(type) {
+		case int:
+			n += x
+		case int64:
+			n += int(x)
+		default:
+			return 1
+		}
+	}
+	return n
+}
+
+// RemovePath deletes a file or folder from the drive, into the Drive bin.
+//
+// A folder goes in one Drive call (the backend's purge, which the
+// integrity list records as every file under it being deleted), and comes
+// back whole on restore. That skips the VFS, so it is only used when no
+// file under the folder is still uploading; otherwise, and for backends
+// without purge, every file is removed through the VFS, removeWorkers at
+// a time. sem bounds the Drive calls across everything sharing it; nil
+// makes one for this call.
+func RemovePath(ctx context.Context, v *vfs.VFS, p string, sem chan struct{}) error {
+	if sem == nil {
+		sem = make(chan struct{}, removeWorkers)
+	}
+	var n vfs.Node
+	err := slot(sem, func() (err error) { n, err = v.Stat(p); return })
 	if err != nil {
 		return err
 	}
 	if !n.IsDir() {
-		return n.Remove()
+		return slot(sem, n.Remove)
 	}
-	return n.RemoveAll()
+	d, ok := n.(*vfs.Dir)
+	if !ok {
+		return slot(sem, n.RemoveAll)
+	}
+	if purge := v.Fs().Features().Purge; purge != nil && p != "" && !uploadingUnder(ctx, v, p) {
+		err := slot(sem, func() error { return purge(ctx, p) })
+		if err == nil || errors.Is(err, fs.ErrorDirNotFound) {
+			forgetDir(v, p)
+			return nil
+		}
+		if ctx.Err() != nil {
+			return err
+		}
+		// Anything else: fall back to removing file by file.
+	}
+	return removeDir(d, sem)
+}
+
+// forgetDir drops a folder the backend no longer has from the VFS.
+func forgetDir(v *vfs.VFS, p string) {
+	root, err := v.Root()
+	if err != nil {
+		return
+	}
+	parent := path.Dir(p)
+	if parent == "." || parent == "/" {
+		parent = ""
+	}
+	var pd *vfs.Dir
+	if parent == "" {
+		pd = root
+	} else if n, err := v.Stat(parent); err == nil {
+		pd, _ = n.(*vfs.Dir)
+	}
+	root.ForgetPath(p, fs.EntryDirectory)
+	if pd != nil {
+		pd.DelVirtual(path.Base(p)) // hidden now; the next listing confirms it
+	}
+}
+
+// removeDir empties a folder through the VFS and removes it. Each folder
+// gets a goroutine, but only the Drive calls hold a slot, so a deep tree
+// can't use up the slots waiting on its own children.
+func removeDir(d *vfs.Dir, sem chan struct{}) error {
+	var nodes vfs.Nodes
+	err := slot(sem, func() (err error) { nodes, err = d.ReadDirAll(); return })
+	if err != nil {
+		return err
+	}
+	var (
+		wg    sync.WaitGroup
+		mu    sync.Mutex
+		first error
+	)
+	for _, n := range nodes {
+		wg.Add(1)
+		go func(n vfs.Node) {
+			defer wg.Done()
+			var err error
+			if sub, ok := n.(*vfs.Dir); ok {
+				err = removeDir(sub, sem)
+			} else {
+				err = slot(sem, n.Remove)
+			}
+			if err != nil && !errors.Is(err, vfs.ENOENT) {
+				mu.Lock()
+				if first == nil {
+					first = err
+				}
+				mu.Unlock()
+			}
+		}(n)
+	}
+	wg.Wait()
+	if first != nil {
+		return first
+	}
+	return slot(sem, d.Remove)
 }
 
 // Trash moves an item to the Drive bin. It keeps its ID and shows in
 // Finder's Trash; what was inside a folder comes back on restore.
 func (t *Tree) Trash(ctx context.Context, id string) error {
+	return t.TrashMany(ctx, []string{id})[id]
+}
+
+// TrashMany moves several items to the Drive bin. All of them leave the
+// store at once (one transaction), so Finder and the app stop showing
+// them right away; the Drive calls then run removeWorkers at a time. It
+// returns the items that failed, by ID. A failed or cancelled item's
+// tombstone is lifted, so the next listing shows it again.
+func (t *Tree) TrashMany(ctx context.Context, ids []string) map[string]error {
+	errs := map[string]error{}
+	type job struct{ id, path string }
+	var jobs []job
+
 	t.mu.Lock()
 	t.writeGen++ // a sync listing taken before this is stale
-	cur, err := t.S.Get(id)
-	if err != nil {
-		t.mu.Unlock()
-		return err
-	}
-	if cur.Parent == TrashID {
-		t.mu.Unlock()
-		return nil
-	}
-	p := cur.Path
-	err = t.S.db.Update(func(tx *bolt.Tx) error {
-		r, err := getRecord(tx, id)
-		if err != nil {
-			return err
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if seen[id] {
+			continue
 		}
-		return toBin(tx, r, t.now())
+		seen[id] = true
+		if id == RootID || id == TrashID {
+			errs[id] = errors.New("the drive's top folder and the bin can't be deleted")
+			continue
+		}
+		cur, err := t.settled(id)
+		if err != nil {
+			errs[id] = err
+			continue
+		}
+		if cur.Parent != TrashID {
+			jobs = append(jobs, job{id, cur.Path})
+		}
+	}
+	now := t.now()
+	err := t.S.db.Update(func(tx *bolt.Tx) error {
+		for _, j := range jobs {
+			r, err := getRecord(tx, j.id)
+			if err != nil {
+				continue // inside a folder that went in this same batch
+			}
+			// Without a bin (the local test backend) deleting is final.
+			if t.opt.Bin == nil {
+				err = remove(tx, r)
+			} else {
+				err = toBin(tx, r, now)
+			}
+			if err != nil {
+				return err
+			}
+		}
+		return nil
 	})
 	if err == nil {
-		t.tomb[p] = time.Now().Add(tombFor)
+		until := time.Now().Add(tombFor)
+		for _, j := range jobs {
+			t.tomb[j.path] = until
+		}
 	}
 	t.mu.Unlock()
 	if err != nil {
-		return err
+		for _, j := range jobs {
+			errs[j.id] = err
+		}
+		return errs
 	}
-	// Drive work happens without mu: deleting a big folder is one network
-	// call per item, and every Finder request needs mu.
-	return t.removeRemote(p)
+
+	// Drive work happens without mu: every Finder request needs mu.
+	sem := make(chan struct{}, removeWorkers)
+	var (
+		wg  sync.WaitGroup
+		emu sync.Mutex
+	)
+	for _, j := range jobs {
+		wg.Add(1)
+		go func(j job) {
+			defer wg.Done()
+			if err := t.removeRemote(ctx, j.path, sem); err != nil {
+				emu.Lock()
+				errs[j.id] = err
+				emu.Unlock()
+			}
+		}(j)
+	}
+	wg.Wait()
+	return errs
+}
+
+// settled returns the record once no rename of it is running. Call with
+// mu held.
+func (t *Tree) settled(id string) (*Record, error) {
+	for {
+		r, err := t.S.Get(id)
+		if err != nil {
+			return nil, err
+		}
+		if r.Parent == TrashID || !t.isHeld(r.Path) {
+			return r, nil
+		}
+		t.held.Wait()
+	}
 }
 
 // tombFor is how long a deleted path stays hidden from listings while
@@ -417,8 +727,11 @@ const tombFor = 2 * time.Minute
 
 // removeRemote deletes p from the drive. If that fails, the tombstone is
 // lifted so the next listing shows the item again (safer than losing it).
-func (t *Tree) removeRemote(p string) error {
-	err := removeTree(t.V, p)
+func (t *Tree) removeRemote(ctx context.Context, p string, sem chan struct{}) error {
+	err := ctx.Err()
+	if err == nil {
+		err = RemovePath(ctx, t.V, p, sem)
+	}
 	if err != nil && !errors.Is(err, vfs.ENOENT) {
 		t.mu.Lock()
 		delete(t.tomb, p)
@@ -480,6 +793,10 @@ func (t *Tree) Delete(ctx context.Context, id, base string) error {
 	}
 	t.mu.Lock()
 	t.writeGen++ // a sync listing taken before this is stale
+	if cur, err = t.settled(id); err != nil || cur.Parent == TrashID {
+		t.mu.Unlock()
+		return nil // gone, or binned, while this waited
+	}
 	p := cur.Path
 	err = t.S.db.Update(func(tx *bolt.Tx) error {
 		r, err := getRecord(tx, id)
@@ -495,7 +812,7 @@ func (t *Tree) Delete(ctx context.Context, id, base string) error {
 	if err != nil {
 		return err
 	}
-	return t.removeRemote(p)
+	return t.removeRemote(ctx, p, nil)
 }
 
 func (t *Tree) restore(ctx context.Context, cur *Record, parent, name string) (*Record, error) {

@@ -149,12 +149,22 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		}
 		return m{}, e.RevokeShare(r.Context(), in.ID)
 	})
+	// One path ({path}) answers with an error if it fails. Many
+	// ({paths}) answer 200 with the ones that failed, so the app can
+	// say which.
 	post("/files/delete", func(r *http.Request) (any, error) {
-		var in struct{ Path string }
+		var in struct {
+			Path  string
+			Paths []string
+		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return m{}, e.Delete(in.Path)
+		if in.Paths == nil {
+			return m{}, e.Delete(in.Path)
+		}
+		failed, err := e.DeleteMany(r.Context(), in.Paths)
+		return m{"failed": failed}, err
 	})
 	get("/search", func(r *http.Request) (any, error) {
 		limit, _ := strconv.Atoi(r.URL.Query().Get("limit"))
@@ -212,14 +222,20 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 	get("/offline", func(r *http.Request) (any, error) { return e.Offline(), nil })
 	post("/offline", func(r *http.Request) (any, error) {
 		var in struct {
-			Path string
-			Keep bool
+			Path  string
+			Paths []string
+			Keep  bool
 		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		return m{}, e.SetOffline(in.Path, in.Keep)
+		if in.Paths == nil {
+			return m{}, e.SetOffline(in.Path, in.Keep)
+		}
+		items, failed, err := e.SetOfflineMany(r.Context(), in.Paths, in.Keep)
+		return m{"items": items, "failed": failed}, err
 	})
+	get("/stats", func(r *http.Request) (any, error) { return e.Stats() })
 
 	post("/shutdown", func(r *http.Request) (any, error) {
 		go func() {
@@ -277,6 +293,8 @@ func reply(w http.ResponseWriter, v any, err error) {
 			code, kind = http.StatusConflict, "vaultMismatch"
 		case errors.Is(err, ErrTampered):
 			code, kind = http.StatusConflict, "tampered"
+		case errors.Is(err, ErrLinkService):
+			code, kind = http.StatusServiceUnavailable, "linkService"
 		case errors.Is(err, ErrUploadsPending):
 			code, kind = http.StatusConflict, "uploadsPending"
 		case errors.Is(err, vault.ErrWrongPassword), errors.Is(err, vault.ErrWrongRecoveryKey),

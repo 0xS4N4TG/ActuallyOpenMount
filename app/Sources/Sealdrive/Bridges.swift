@@ -41,6 +41,7 @@ struct CheckBox: View {
     var mixed: Bool = false
     var size: CGFloat = 16
     var action: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         Button(action: action) {
@@ -49,16 +50,17 @@ struct CheckBox: View {
                     .fill(checked || mixed ? Palette.ink : Color.clear)
                 RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
                     .strokeBorder(checked || mixed ? Color.clear : Color.secondary.opacity(0.6), lineWidth: 1.25)
-                if checked || mixed {
-                    Image(systemName: mixed ? "minus" : "checkmark")
-                        .font(.system(size: size * 0.6, weight: .bold))
-                        .foregroundStyle(Palette.onInk)
-                        .transition(.scale(scale: 0.6).combined(with: .opacity))
-                }
+                // Always in the tree and only faded: inserting and removing
+                // it (with a scale) made the box pop like a bubble, and the
+                // minus-to-tick swap flickered.
+                Image(systemName: mixed ? "minus" : "checkmark")
+                    .font(.system(size: size * 0.6, weight: .bold))
+                    .foregroundStyle(Palette.onInk)
+                    .opacity(checked || mixed ? 1 : 0)
             }
             .frame(width: size, height: size)
             .contentShape(Rectangle().inset(by: -4))
-            .animation(.easeOut(duration: 0.12), value: checked || mixed)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: checked || mixed)
         }
         .buttonStyle(.plain)
         .accessibilityLabel(checked ? "Selected" : "Not selected")
@@ -211,12 +213,64 @@ final class QuickLookController: NSResponder, QLPreviewPanelDataSource, QLPrevie
 
     var isShowing: Bool { QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible }
 
+    /// Hears "Downloading … for Quick Look" while an online-only file is
+    /// fetched (nil when done), or a failure (second argument true).
+    var onStatus: ((String?, Bool) -> Void)?
+    private var fetching = 0 // goes up with every fetch; an older one is ignored
+
+    /// True for a file whose content isn't on this Mac yet (SF_DATALESS).
+    static func isOnlineOnly(_ url: URL) -> Bool {
+        var st = stat()
+        return lstat(url.path, &st) == 0 && st.st_flags & 0x4000_0000 != 0
+    }
+
     func toggle(_ urls: [URL]) {
         if isShowing {
             QLPreviewPanel.shared().orderOut(nil)
             return
         }
+        if pendingFetch {
+            // Space again while downloading: give up on the preview.
+            fetching += 1
+            pendingFetch = false
+            onStatus?(nil, false)
+            return
+        }
         guard !urls.isEmpty else { return }
+        // Quick Look given an online-only file shows an empty panel with
+        // a spinner and no word about why. Download first, saying so,
+        // then open the panel.
+        let cold = urls.filter(Self.isOnlineOnly)
+        guard !cold.isEmpty else { show(urls); return }
+        fetching += 1
+        let mine = fetching
+        pendingFetch = true
+        onStatus?(cold.count == 1 ? "Downloading “\(cold[0].lastPathComponent)” for Quick Look…"
+                                  : "Downloading \(cold.count) files for Quick Look…", false)
+        DispatchQueue.global(qos: .userInitiated).async {
+            var failure: String?
+            for u in cold {
+                // A coordinated read makes the system fetch the whole file.
+                var err: NSError?
+                NSFileCoordinator(filePresenter: nil).coordinate(readingItemAt: u, options: [], error: &err) { _ in }
+                if let err { failure = err.localizedDescription; break }
+            }
+            DispatchQueue.main.async {
+                guard mine == self.fetching else { return }
+                self.pendingFetch = false
+                if let failure {
+                    self.onStatus?("Couldn't download the file for Quick Look. \(failure)", true)
+                } else {
+                    self.onStatus?(nil, false)
+                    self.show(urls)
+                }
+            }
+        }
+    }
+
+    private var pendingFetch = false
+
+    private func show(_ urls: [URL]) {
         self.urls = urls
         let panel = QLPreviewPanel.shared()!
         panel.updateController()

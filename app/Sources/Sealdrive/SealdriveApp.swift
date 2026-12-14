@@ -6,6 +6,8 @@ import SwiftUI
 enum SealdriveMain {
     @MainActor
     static func main() {
+        // Graphite accent for this app, before AppKit reads the defaults.
+        AppAccent.install()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate

@@ -432,12 +432,16 @@ final class AppModel: ObservableObject {
         await refreshItems(force: true)
     }
 
-    /// Deletes several items, then refreshes once. Returns the paths that
-    /// failed with their error.
+    /// Deletes several items in one request: the engine takes them all
+    /// out of the list at once and runs the Drive calls side by side.
+    /// Returns the paths that failed with their error.
     func delete(_ paths: [String]) async -> [(path: String, error: Error)] {
         var failed: [(path: String, error: Error)] = []
-        for p in paths {
-            do { let _: Empty = try await engine.post("/files/delete", ["path": p]) } catch { failed.append((p, error)) }
+        do {
+            let r: BatchResult = try await engine.post("/files/delete", ["paths": paths])
+            failed = (r.failed ?? []).map { ($0.path, EngineError(message: $0.error, kind: "error", status: 0)) }
+        } catch {
+            failed = paths.map { ($0, error) }
         }
         await refreshItems(force: true)
         return failed
@@ -469,11 +473,35 @@ final class AppModel: ObservableObject {
     /// Downloaded. The engine marks the item pinned, Finder is told, and a
     /// kept item is downloaded now.
     func setOffline(_ path: String, keep: Bool) async throws {
-        let _: Empty = try await engine.post("/offline", ["path": path, "keep": keep])
-        finder.signal()
-        if keep, let item = try? await engine.get("/fp/lookup", query: ["path": path]) as FinderItem {
-            await finder.download(itemID: item.id)
+        if let f = await setOffline([path], keep: keep).first { throw f.error }
+    }
+
+    /// Keep or stop keeping many items: one request, one signal to Finder,
+    /// then the downloads start in the background, four at a time.
+    func setOffline(_ paths: [String], keep: Bool) async -> [(path: String, error: Error)] {
+        guard !paths.isEmpty else { return [] }
+        let r: BatchResult
+        do {
+            r = try await engine.post("/offline", ["paths": paths, "keep": keep])
+        } catch {
+            return paths.map { ($0, error) }
         }
+        finder.signal()
+        if keep, let items = r.items, !items.isEmpty {
+            let finder = self.finder
+            Task {
+                var queue = items[...]
+                await withTaskGroup(of: Void.self) { group in
+                    func next() {
+                        guard let item = queue.popFirst() else { return }
+                        group.addTask { await finder.download(itemID: item.id) }
+                    }
+                    for _ in 0..<4 { next() }
+                    for await _ in group { next() }
+                }
+            }
+        }
+        return (r.failed ?? []).map { ($0.path, EngineError(message: $0.error, kind: "error", status: 0)) }
     }
 
     /// Where Finder shows a file or folder of the drive.

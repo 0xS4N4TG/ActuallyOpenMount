@@ -1,10 +1,10 @@
 import AppKit
 import SwiftUI
 
-/// Sealdrive's look: #1F1F1F matte dark canvas paired with #F3F5F7 crisp
-/// light cards, Mac-native blue & encrypted green accents, and macOS Liquid Glass.
+/// Older names for the neutral palette, kept so call sites stay put.
+/// Nothing here has a hue except `green` (connected / on this Mac),
+/// `warn` and `danger`.
 enum Theme {
-    // Signature palette
     static let canvas = Color(red: 0.122, green: 0.122, blue: 0.122)          // #1F1F1F
     static let nsCanvas = NSColor(red: 0.122, green: 0.122, blue: 0.122, alpha: 1)
     static let sidebar = Color(red: 0.094, green: 0.094, blue: 0.098)         // #181819
@@ -14,32 +14,41 @@ enum Theme {
     static let lightCardSubtle = Color(red: 0.914, green: 0.925, blue: 0.937) // #E9ECEF
     static let inkDark = Color(red: 0.102, green: 0.106, blue: 0.118)         // #1A1B1E
     static let inkMuted = Color(red: 0.420, green: 0.447, blue: 0.502)        // #6B7280
-    static let border = Color.white.opacity(0.08)
+    /// Hairlines that work on light and dark.
+    static let border = Color.primary.opacity(0.08)
     static let lightBorder = Color.black.opacity(0.07)
 
-    // Accents (OpenMount blue + encrypted green)
-    static let accent = Color(red: 0.059, green: 0.486, blue: 0.996)          // #0F7CFE
-    static let deep = Color(red: 0.043, green: 0.267, blue: 0.659)            // #0B44A8
-    static let soft = Color(red: 0.059, green: 0.486, blue: 0.996).opacity(0.14)
+    /// The app's accent is graphite, never the system's colour.
+    static let accent = Palette.accent
+    static let deep = Palette.ink
+    static let soft = Palette.selection
     static let green = Color(red: 0.133, green: 0.773, blue: 0.369)           // #22C55E
     static let greenInk = Color(red: 0.086, green: 0.502, blue: 0.239)        // #16803D
     static let greenSoft = Color(red: 0.133, green: 0.773, blue: 0.369).opacity(0.16)
     static let warn = Color(red: 0.961, green: 0.620, blue: 0.043)            // #F59E0B
     static let danger = Color(red: 0.937, green: 0.267, blue: 0.267)          // #EF4444
-    static let nsAccent = NSColor(red: 0.059, green: 0.486, blue: 0.996, alpha: 1)
+    static let nsAccent = NSColor(srgbRed: 0.42, green: 0.43, blue: 0.45, alpha: 1)
+}
 
-    // Tactile folder palette
-    static let folderPalette: [(top: Color, front: Color)] = [
-        (Color(red: 0.349, green: 0.659, blue: 0.996), Color(red: 0.180, green: 0.510, blue: 0.969)), // Mac Blue
-        (Color(red: 0.953, green: 0.600, blue: 0.467), Color(red: 0.902, green: 0.451, blue: 0.314)), // Terracotta
-        (Color(red: 0.929, green: 0.369, blue: 0.478), Color(red: 0.875, green: 0.243, blue: 0.376)), // Rose
-        (Color(red: 0.424, green: 0.486, blue: 0.996), Color(red: 0.286, green: 0.361, blue: 0.965)), // Indigo
-        (Color(red: 0.176, green: 0.749, blue: 0.663), Color(red: 0.082, green: 0.608, blue: 0.533)), // Teal
-    ]
-
-    static func folderColors(for name: String) -> (top: Color, front: Color) {
-        let hash = abs(name.unicodeScalars.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1.value) })
-        return folderPalette[hash % folderPalette.count]
+/// Lockling's own accent: graphite, whatever accent colour the person
+/// picked in System Settings.
+///
+/// `NSAccentColorName` (an asset-catalog AccentColor) only applies when
+/// the system accent is Multicolor, and SwiftUI's `.tint` doesn't reach
+/// AppKit-drawn things such as the sidebar's selection, focus rings,
+/// text selection and menu highlights. AppKit reads `AppleAccentColor`
+/// and `AppleHighlightColor` through NSUserDefaults, where the argument
+/// domain is searched before NSGlobalDomain, so setting them there before
+/// NSApplication starts makes every control graphite for this process
+/// only. Nothing is written to disk. -1 is Graphite; the highlight grey
+/// gives a light grey text selection in light mode and a mid grey in dark.
+enum AppAccent {
+    static func install() {
+        let d = UserDefaults.standard
+        var args = d.volatileDomain(forName: UserDefaults.argumentDomain)
+        args["AppleAccentColor"] = -1
+        args["AppleHighlightColor"] = "0.600000 0.600000 0.600000 Other"
+        d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
     }
 }
 
@@ -77,6 +86,9 @@ enum Palette {
     static let onInk = Color.adaptive(light: 0xF3F5F7, dark: 0x1F1F1F)
     /// Translucent selection highlight.
     static let selection = ink.opacity(0.14)
+    /// The tint for system controls (switches, checkboxes, spinners,
+    /// sidebar): a graphite that holds white text in light and dark.
+    static let accent = Color.adaptive(light: 0x66696E, dark: 0x6B6E73)
     static let ok = Color.green
 
     /// Chart and storage segments, most to least prominent.
@@ -167,26 +179,26 @@ struct Badge: View {
     private var fg: Color {
         if filled {
             switch tone {
-            case .accent: return .white
-            case .green: return Theme.green
-            case .neutral: return Color.white.opacity(0.85)
+            case .accent: return Palette.onInk
+            case .green: return Theme.greenInk
+            case .neutral: return Color.primary.opacity(0.85)
             case .warn: return Theme.warn
             }
         } else {
-            return Color.white.opacity(0.55)
+            return Color.secondary
         }
     }
 
     private var bg: Color {
         if filled {
             switch tone {
-            case .accent: return Theme.accent
+            case .accent: return Palette.ink
             case .green: return Theme.greenSoft
-            case .neutral: return Color.white.opacity(0.12)
+            case .neutral: return Color.primary.opacity(0.10)
             case .warn: return Theme.warn.opacity(0.18)
             }
         } else {
-            return Color.white.opacity(0.08)
+            return Color.primary.opacity(0.07)
         }
     }
 }
@@ -204,10 +216,10 @@ struct Callout: View {
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.92))
+                    .foregroundStyle(.primary)
                 Text(text)
                     .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.62))
+                    .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)

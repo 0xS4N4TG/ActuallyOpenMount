@@ -20,23 +20,39 @@ type Tree struct {
 	S *Store
 	V *vfs.VFS
 
-	mu     sync.Mutex // guards the store reconcile and writes
-	listed map[string]bool
+	mu sync.Mutex // guards the store reconcile and writes
+	// listed has its own lock so that opening a folder in Finder never
+	// waits behind a write that holds mu.
+	listedMu   sync.Mutex
+	listed     map[string]bool
+	fullSynced bool // a whole-drive listing finished since the engine started (under listedMu)
 	// writeGen counts local writes (under mu). A sync lists Drive without
 	// holding mu, then applies only if no write happened meanwhile.
 	writeGen uint64
 	// tomb holds paths deleted locally whose Drive delete may not have
 	// finished; listings skip them until the deadline so a sync can't
 	// bring a just-deleted item back (under mu).
-	tomb   map[string]time.Time
+	tomb map[string]time.Time
+	// hold counts renames and new folders whose Drive call is running
+	// without mu (under mu). Listings leave those paths alone, and another
+	// change to the same path waits on held.
+	hold   map[string]int
+	held   *sync.Cond
 	opt    Options
 	listFn func(ctx context.Context, p string) ([]entry, error) // tests
+	// renameFn stands in for V.Rename in tests (a slow Drive).
+	renameFn func(oldPath, newPath string) error
 }
 
 // NewTree ties a store to a VFS.
 func NewTree(s *Store, v *vfs.VFS) *Tree {
-	return &Tree{S: s, V: v, listed: map[string]bool{}, tomb: map[string]time.Time{}}
+	t := &Tree{S: s, V: v, listed: map[string]bool{}, tomb: map[string]time.Time{}, hold: map[string]int{}}
+	t.held = sync.NewCond(&t.mu)
+	return t
 }
+
+// syncWorkers is how many folders are listed at once.
+var syncWorkers = 8
 
 // entry is one child as listed from the VFS.
 type entry struct {
@@ -121,6 +137,65 @@ func (t *Tree) buried(p string) bool {
 	return false
 }
 
+// Buried says whether p (or a folder above it) was deleted here moments
+// ago and may still show in a Drive listing.
+func (t *Tree) Buried(p string) bool {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	return t.buried(p)
+}
+
+// isHeld says whether p, or a folder above it, is being renamed or made
+// right now. Call with mu held.
+func (t *Tree) isHeld(p string) bool {
+	if len(t.hold) == 0 {
+		return false
+	}
+	for q := range t.hold {
+		if p == q || strings.HasPrefix(p, q+"/") {
+			return true
+		}
+	}
+	return false
+}
+
+// holdPaths waits until none of the paths is held, then holds them all.
+// Call with mu held; release with unhold.
+func (t *Tree) holdPaths(paths ...string) {
+	for {
+		busy := false
+		for _, p := range paths {
+			if t.isHeld(p) {
+				busy = true
+			}
+		}
+		if !busy {
+			break
+		}
+		t.held.Wait()
+	}
+	for _, p := range paths {
+		t.hold[p]++
+	}
+}
+
+// unhold releases paths held by holdPaths. Call with mu held.
+func (t *Tree) unhold(paths ...string) {
+	for _, p := range paths {
+		if t.hold[p]--; t.hold[p] <= 0 {
+			delete(t.hold, p)
+		}
+	}
+	t.held.Broadcast()
+}
+
+// waitFree waits until nothing is renaming p. Call with mu held.
+func (t *Tree) waitFree(p string) {
+	for t.isHeld(p) {
+		t.held.Wait()
+	}
+}
+
 // Junk reports macOS litter that shouldn't show in Finder or count as
 // files: Finder's .DS_Store and the AppleDouble "._" files macOS writes
 // beside files on volumes without extended attributes (the old NFS mount
@@ -142,9 +217,17 @@ func contentChanged(r *Record, e entry) bool {
 
 // Listed says whether a folder was listed since the engine started.
 func (t *Tree) Listed(id string) bool {
-	t.mu.Lock()
-	defer t.mu.Unlock()
+	t.listedMu.Lock()
+	defer t.listedMu.Unlock()
 	return t.listed[id]
+}
+
+// FullSynced says whether the whole drive was listed since the engine
+// started, so the store can answer for every folder.
+func (t *Tree) FullSynced() bool {
+	t.listedMu.Lock()
+	defer t.listedMu.Unlock()
+	return t.fullSynced
 }
 
 // SyncIDs lists the given folders and brings the store up to date with
@@ -156,7 +239,13 @@ func (t *Tree) SyncIDs(ctx context.Context, ids ...string) error {
 
 // SyncAll lists the whole drive.
 func (t *Tree) SyncAll(ctx context.Context) error {
-	return t.sync(ctx, []string{RootID}, true)
+	err := t.sync(ctx, []string{RootID}, true)
+	if err == nil {
+		t.listedMu.Lock()
+		t.fullSynced = true
+		t.listedMu.Unlock()
+	}
+	return err
 }
 
 // sync lists folders without holding mu, because listing is network work
@@ -206,6 +295,9 @@ func (t *Tree) sync(ctx context.Context, ids []string, recursive bool) error {
 type listing struct {
 	rec     *Record
 	entries []entry
+	// partial: entries are only some of the folder's children (one just
+	// written), so nothing is removed for being absent.
+	partial bool
 }
 
 // syncIDs lists and applies with mu held (the fallback in sync).
@@ -224,49 +316,78 @@ func (t *Tree) syncIDs(ctx context.Context, ids []string, recursive bool) error 
 	return nil
 }
 
-// collect lists the folders (network work). It reads the store but
-// changes nothing, so it runs without mu.
+// collect lists the folders (network work), syncWorkers at a time. It
+// reads the store but changes nothing, so it runs without mu.
 func (t *Tree) collect(ctx context.Context, ids []string, recursive bool) ([]listing, error) {
+	list := t.list
+	if t.listFn != nil {
+		list = t.listFn
+	}
+	type result struct {
+		rec     *Record
+		entries []entry
+		err     error
+	}
 	var batch []listing
 	seen := map[string]bool{}
-	queue := append([]string(nil), ids...)
-	for len(queue) > 0 {
-		id := queue[0]
-		queue = queue[1:]
-		if seen[id] || id == TrashID {
-			continue
-		}
-		seen[id] = true
-		r, err := t.S.Get(id)
-		if err != nil {
-			continue // removed meanwhile
-		}
-		if !r.Dir || r.Parent == TrashID {
-			continue
-		}
-		list := t.list
-		if t.listFn != nil {
-			list = t.listFn
-		}
-		entries, err := list(ctx, r.Path)
-		if err != nil {
-			if errors.Is(err, vfs.ENOENT) {
-				// The folder itself is gone; its parent's listing drops it.
-				if r.ID != RootID && !seen[r.Parent] {
-					queue = append(queue, r.Parent)
-				}
+	level := append([]string(nil), ids...)
+	for len(level) > 0 {
+		var todo []string
+		for _, id := range level {
+			if seen[id] || id == TrashID {
 				continue
 			}
-			return nil, err
+			seen[id] = true
+			todo = append(todo, id)
 		}
-		batch = append(batch, listing{r, entries})
-		if recursive {
-			for _, e := range entries {
-				if e.Dir {
-					// Folders not in the store yet are listed after the
-					// first reconcile below, by path.
-					if kid, err := t.S.ByPath(join(r.Path, e.Name)); err == nil {
-						queue = append(queue, kid.ID)
+		results := make([]result, len(todo))
+		sem := make(chan struct{}, syncWorkers)
+		var wg sync.WaitGroup
+		for i, id := range todo {
+			r, err := t.S.Get(id)
+			if err != nil || !r.Dir || r.Parent == TrashID {
+				continue // removed meanwhile, or not a folder in the drive
+			}
+			results[i].rec = r
+			wg.Add(1)
+			go func(i int, r *Record) {
+				defer wg.Done()
+				select {
+				case sem <- struct{}{}:
+					defer func() { <-sem }()
+				case <-ctx.Done():
+					results[i].err = ctx.Err()
+					return
+				}
+				results[i].entries, results[i].err = list(ctx, r.Path)
+			}(i, r)
+		}
+		wg.Wait()
+		level = nil
+		for _, res := range results {
+			r := res.rec
+			if r == nil {
+				continue
+			}
+			if res.err != nil {
+				if errors.Is(res.err, vfs.ENOENT) {
+					// The folder itself is gone; its parent's listing drops it.
+					if r.ID != RootID && !seen[r.Parent] {
+						level = append(level, r.Parent)
+					}
+					continue
+				}
+				return nil, res.err
+			}
+			batch = append(batch, listing{rec: r, entries: res.entries})
+			if recursive {
+				for _, e := range res.entries {
+					if e.Dir {
+						// Folders not in the store yet are listed after the
+						// first reconcile below, by path.
+						if kid, err := t.S.ByPath(join(r.Path, e.Name)); err == nil {
+							level = append(level, kid.ID)
+						}
 					}
 				}
 			}
@@ -298,6 +419,14 @@ func (t *Tree) apply(batch []listing) ([]string, error) {
 					if id := kids.Get([]byte(e.Name)); id != nil {
 						cur, _ = getRecord(tx, string(id))
 					}
+				}
+				if t.isHeld(join(dir.Path, e.Name)) {
+					// Being renamed or made right now; whoever does that
+					// writes the record when its Drive call returns.
+					if cur != nil {
+						keep[dir.ID][cur.ID] = true
+					}
+					continue
 				}
 				if cur != nil && cur.Dir != e.Dir {
 					if err := remove(tx, cur); err != nil {
@@ -373,11 +502,17 @@ func (t *Tree) apply(batch []listing) ([]string, error) {
 		}
 		// Phase B: whatever a listed folder no longer has is gone.
 		for _, l := range batch {
+			if l.partial {
+				continue
+			}
 			for _, id := range childIDs(tx, l.rec.ID) {
 				if keep[l.rec.ID][id] {
 					continue
 				}
 				if r, err := getRecord(tx, id); err == nil {
+					if t.isHeld(r.Path) {
+						continue // mid-rename: its old name is gone, the record isn't
+					}
 					if err := remove(tx, r); err != nil {
 						return err
 					}
@@ -389,9 +524,13 @@ func (t *Tree) apply(batch []listing) ([]string, error) {
 	if err != nil {
 		return nil, err
 	}
+	t.listedMu.Lock()
 	for _, l := range batch {
-		t.listed[l.rec.ID] = true
+		if !l.partial {
+			t.listed[l.rec.ID] = true
+		}
 	}
+	t.listedMu.Unlock()
 	return newDirs, nil
 }
 

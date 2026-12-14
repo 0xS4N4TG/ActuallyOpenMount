@@ -127,28 +127,28 @@ func (e *Engine) fpResync(paths ...string) {
 // fpResyncAll lists the whole drive again, after a restore from Recently
 // Deleted put something back wherever it was.
 func (e *Engine) fpResyncAll() {
-	t, err := e.fpTreeOrErr()
-	if err != nil {
-		return
-	}
-	go func() {
+	e.allSync.run(func() {
+		t, err := e.fpTreeOrErr()
+		if err != nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), 10*time.Minute)
 		defer cancel()
 		_ = t.SyncAll(ctx)
-	}()
+	})
 }
 
 // fpSyncBin refreshes Finder's Trash after a change to Recently Deleted.
 func (e *Engine) fpSyncBin() {
-	t, err := e.fpTreeOrErr()
-	if err != nil {
-		return
-	}
-	go func() {
+	e.binSync.run(func() {
+		t, err := e.fpTreeOrErr()
+		if err != nil {
+			return
+		}
 		ctx, cancel := context.WithTimeout(context.Background(), time.Minute)
 		defer cancel()
 		_ = t.SyncBin(ctx)
-	}()
+	})
 }
 
 // room refuses a write Google Drive has no space for. The account's
@@ -199,15 +199,26 @@ func (b engineBin) OpenBin(ctx context.Context, id string) (io.ReadCloser, error
 	return st.Cipher.DecryptData(rc)
 }
 
+// known makes sure id is one the bin listing showed, listing the bin
+// again only when it isn't. Emptying Finder's Trash asks about every item
+// in turn; listing the whole bin for each made that n listings of n.
+func (b engineBin) known(ctx context.Context, id string) error {
+	if b.e.listedInTrash(id) == nil {
+		return nil
+	}
+	_, err := b.e.Trash(ctx)
+	return err
+}
+
 func (b engineBin) Restore(ctx context.Context, id string) error {
-	if _, err := b.e.Trash(ctx); err != nil {
+	if err := b.known(ctx, id); err != nil {
 		return err
 	}
 	return b.e.RestoreDeleted(ctx, id)
 }
 
 func (b engineBin) DeleteForever(ctx context.Context, id string) error {
-	if _, err := b.e.Trash(ctx); err != nil {
+	if err := b.known(ctx, id); err != nil {
 		return err
 	}
 	return b.e.DeleteForever(ctx, id)

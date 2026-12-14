@@ -119,7 +119,11 @@ func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) 
 		if err != nil {
 			return nil, err
 		}
-		return local.NewFs(ctx, name, dir, m)
+		f, err := local.NewFs(ctx, name, dir, m)
+		if err != nil || name != dataName {
+			return f, err
+		}
+		return newLocalPurge(f, dir), nil
 	}
 	if b.ClientID == "" || b.TokenJSON == "" {
 		return nil, errors.New("not signed in to Google")
@@ -151,6 +155,35 @@ func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) 
 		return nil, err
 	}
 	return drive.NewFs(ctx, name, root, m)
+}
+
+// localPurge gives the local test backend the one-call folder delete
+// Google Drive has (rclone's local backend has none), so development and
+// the tests delete folders the way the real drive does.
+type localPurge struct {
+	fs.Fs
+	dir      string
+	features *fs.Features
+}
+
+func newLocalPurge(f fs.Fs, dir string) *localPurge {
+	l := &localPurge{Fs: f, dir: dir}
+	feat := *f.Features()
+	feat.Purge = l.Purge
+	l.features = &feat
+	return l
+}
+
+// Features returns the local backend's features plus Purge.
+func (l *localPurge) Features() *fs.Features { return l.features }
+
+// Purge deletes a folder and everything in it.
+func (l *localPurge) Purge(ctx context.Context, dir string) error {
+	p := filepath.Join(l.dir, filepath.FromSlash(dir))
+	if fi, err := os.Stat(p); err != nil || !fi.IsDir() {
+		return fs.ErrorDirNotFound
+	}
+	return os.RemoveAll(p)
 }
 
 // AppData opens Sealdrive's hidden app folder in Drive (Drive's
