@@ -13,6 +13,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"testing"
 	"time"
 
@@ -572,5 +573,47 @@ func TestLookupListsTheWay(t *testing.T) {
 	var root Item
 	if code, _, _ := e.do("GET", "/fp/lookup", url.Values{"path": {""}}, nil, nil, &root); code != 200 || root.ID != RootID {
 		t.Fatalf("root: %d %+v", code, root)
+	}
+}
+
+// A sync lists Drive without holding the tree lock, so a slow listing
+// (a big drive, a slow network) doesn't stall Finder's saves, and a file
+// saved while the listing runs isn't removed when the listing is applied.
+func TestSlowSyncDoesNotBlockOrUndoWrites(t *testing.T) {
+	e := newEnv(t)
+	e.children(RootID)
+	release := make(chan struct{})
+	listing := make(chan struct{})
+	var once sync.Once
+	real := e.tree.list
+	e.tree.listFn = func(ctx context.Context, p string) ([]entry, error) {
+		out, err := real(ctx, p) // taken before the save below
+		held := false
+		once.Do(func() { held = true })
+		if held { // only the sync's first listing is held open
+			listing <- struct{}{}
+			<-release
+		}
+		return out, err
+	}
+	done := make(chan error, 1)
+	go func() { done <- e.tree.SyncAll(context.Background()) }()
+	<-listing
+
+	start := time.Now()
+	var made struct{ Item *Item }
+	code, _, b := e.do("PUT", "/fp/content", url.Values{"parent": {RootID}, "name": {"mid-sync.txt"}}, strings.NewReader("saved during a sync"), nil, &made)
+	if code != 200 || made.Item == nil {
+		t.Fatalf("save during sync: %d %s", code, b)
+	}
+	if d := time.Since(start); d > 2*time.Second {
+		t.Fatalf("save waited %v behind a slow listing", d)
+	}
+	close(release)
+	if err := <-done; err != nil {
+		t.Fatal(err)
+	}
+	if byName(e.children(RootID), "mid-sync.txt") == nil {
+		t.Fatal("file saved during the sync was removed by the stale listing")
 	}
 }

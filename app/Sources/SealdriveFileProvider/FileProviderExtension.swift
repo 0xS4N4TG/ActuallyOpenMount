@@ -125,7 +125,15 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 }
                 guard written == end - start else { throw NSFileProviderError(.serverUnreachable) }
                 progress.completedUnitCount = progress.totalUnitCount
-                completionHandler(out, FPItem(item), NSRange(location: Int(start), length: Int(end - start)), [], nil)
+                // fetchedRange must be exactly the requested range or the
+                // whole file <0, size>; anything else (such as the wider,
+                // rounded-out chunk downloaded above) fails materialization
+                // with EINVAL / cannotMaterialize. The extra bytes around the
+                // requested range are in the file and the system ignores them.
+                let fetched = (start == 0 && end == size)
+                    ? NSRange(location: 0, length: Int(size))
+                    : requestedRange
+                completionHandler(out, FPItem(item), fetched, [], nil)
             } catch {
                 completionHandler(nil, nil, NSRange(location: 0, length: 0), [], api.finderError(error))
             }
@@ -184,6 +192,11 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
             do {
                 if parent == FPItem.engineID(.trashContainer) {
                     throw Self.unsupported("new items in the bin")
+                }
+                // macOS litter (Finder view settings, AppleDouble metadata):
+                // keep it on this Mac only, never encrypt and upload it.
+                if name == ".DS_Store" || name.hasPrefix("._") {
+                    throw NSFileProviderError(.excludedFromSync)
                 }
                 if let type, type.conforms(to: .symbolicLink) || type.conforms(to: .aliasFile) {
                     throw Self.unsupported("links or aliases")

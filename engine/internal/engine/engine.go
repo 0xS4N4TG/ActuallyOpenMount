@@ -884,6 +884,9 @@ func (e *Engine) List(p string) ([]FileInfo, error) {
 	}
 	out := make([]FileInfo, 0, len(infos))
 	for _, fi := range infos {
+		if fp.Junk(fi.Name()) {
+			continue
+		}
 		full := path.Join(p, fi.Name())
 		f := FileInfo{Name: fi.Name(), Path: full, IsDir: fi.IsDir(), Size: fi.Size(), Modified: fi.ModTime(), Offline: e.isPinned(full)}
 		if !fi.IsDir() {

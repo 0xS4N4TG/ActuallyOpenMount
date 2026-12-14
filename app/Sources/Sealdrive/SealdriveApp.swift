@@ -26,6 +26,16 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var iconObserver: Task<Void, Never>?
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        // Only one Sealdrive may run. Two copies start two engines that
+        // fight over the item store, and Finder talks to whichever wrote
+        // fp-endpoint.json last (often the one that couldn't open it).
+        let me = NSRunningApplication.current
+        if let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
+            .first(where: { $0.processIdentifier != me.processIdentifier && !$0.isTerminated }) {
+            other.activate()
+            NSApp.terminate(nil)
+            return
+        }
         setUpMenuBar()
         setUpMainMenu()
         hotKey = HotKey(keyCode: UInt32(kVK_ANSI_O), modifiers: UInt32(controlKey | optionKey)) { [weak self] in
@@ -90,7 +100,13 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             openSearch: { [weak self] in self?.popover.performClose(nil); self?.toggleSearch() },
             quit: { NSApp.terminate(nil) }
         ).environmentObject(model)
-        popover.contentViewController = NSHostingController(rootView: root)
+        let host = NSHostingController(rootView: root)
+        // Let the popover follow the SwiftUI content's size. Without this
+        // the popover opens at a fixed 320x320, is placed with that height
+        // under the icon, then shrinks to the real height from the top,
+        // leaving a big gap under the menu bar.
+        host.sizingOptions = [.preferredContentSize]
+        popover.contentViewController = host
         popover.behavior = .transient
         popover.animates = true
     }
@@ -126,8 +142,43 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
 
     private func showPopover() {
         guard let button = statusItem.button, !popover.isShown else { return }
-        popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        if let v = popover.contentViewController?.view {
+            v.layoutSubtreeIfNeeded()
+            let fit = v.fittingSize
+            if fit.width > 0, fit.height > 0 { popover.contentSize = fit }
+        }
+        if let anchor = menuBarAnchor(for: button) {
+            popover.show(relativeTo: anchor.contentView!.bounds, of: anchor.contentView!, preferredEdge: .minY)
+        } else {
+            popover.show(relativeTo: button.bounds, of: button, preferredEdge: .minY)
+        }
         popover.contentViewController?.view.window?.makeKey()
+    }
+
+    /// Menu bar managers such as Thaw, Ice and Bartender can show the icon
+    /// in a second bar below the menu bar; anchored there, the popover
+    /// opens far down the screen. When the button isn't in the real menu
+    /// bar, hang the popover from the top of the screen under the icon,
+    /// using a tiny invisible window as the anchor.
+    private var anchorWindow: NSWindow?
+    private func menuBarAnchor(for button: NSStatusBarButton) -> NSWindow? {
+        guard let bw = button.window, let screen = bw.screen ?? NSScreen.main else { return nil }
+        let r = bw.convertToScreen(button.convert(button.bounds, to: nil))
+        let barBottom = screen.visibleFrame.maxY
+        if r.minY >= barBottom - 2 { return nil } // already in the menu bar
+        let w = anchorWindow ?? {
+            let w = NSWindow(contentRect: .zero, styleMask: .borderless, backing: .buffered, defer: true)
+            w.isOpaque = false
+            w.backgroundColor = .clear
+            w.ignoresMouseEvents = true
+            w.level = .statusBar
+            w.collectionBehavior = [.canJoinAllSpaces, .transient, .ignoresCycle]
+            anchorWindow = w
+            return w
+        }()
+        w.setFrame(NSRect(x: r.midX - 1, y: barBottom - 1, width: 2, height: 1), display: false)
+        w.orderFront(nil)
+        return w
     }
 
     // MARK: Main window

@@ -20,10 +20,13 @@ type Tree struct {
 	S *Store
 	V *vfs.VFS
 
-	mu     sync.Mutex // one sync or write at a time
+	mu     sync.Mutex // guards the store reconcile and writes
 	listed map[string]bool
-	opt    Options
-	listFn func(ctx context.Context, p string) ([]entry, error) // tests
+	// writeGen counts local writes (under mu). A sync lists Drive without
+	// holding mu, then applies only if no write happened meanwhile.
+	writeGen uint64
+	opt      Options
+	listFn   func(ctx context.Context, p string) ([]entry, error) // tests
 }
 
 // NewTree ties a store to a VFS.
@@ -67,6 +70,9 @@ func (t *Tree) list(ctx context.Context, p string) ([]entry, error) {
 	}
 	out := make([]entry, 0, len(nodes))
 	for _, n := range nodes {
+		if Junk(n.Name()) {
+			continue
+		}
 		out = append(out, nodeEntry(ctx, n))
 	}
 	return out, nil
@@ -95,6 +101,14 @@ func nodeEntry(ctx context.Context, n vfs.Node) entry {
 	return e
 }
 
+// Junk reports macOS litter that shouldn't show in Finder or count as
+// files: Finder's .DS_Store and the AppleDouble "._" files macOS writes
+// beside files on volumes without extended attributes (the old NFS mount
+// uploaded many of them).
+func Junk(name string) bool {
+	return name == ".DS_Store" || strings.HasPrefix(name, "._")
+}
+
 // contentChanged says whether a listing shows new content. Modification
 // times are compared to the second because Drive keeps milliseconds while
 // a file still on this Mac has nanoseconds. A checksum only counts when
@@ -117,23 +131,82 @@ func (t *Tree) Listed(id string) bool {
 // them. Moves between the folders are kept as moves (same ID) when the
 // backend gives object IDs.
 func (t *Tree) SyncIDs(ctx context.Context, ids ...string) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.syncIDs(ctx, ids, false)
+	return t.sync(ctx, ids, false)
 }
 
 // SyncAll lists the whole drive.
 func (t *Tree) SyncAll(ctx context.Context) error {
-	t.mu.Lock()
-	defer t.mu.Unlock()
-	return t.syncIDs(ctx, []string{RootID}, true)
+	return t.sync(ctx, []string{RootID}, true)
 }
 
-func (t *Tree) syncIDs(ctx context.Context, ids []string, recursive bool) error {
-	type listing struct {
-		rec     *Record
-		entries []entry
+// sync lists folders without holding mu, because listing is network work
+// that can take minutes on a big drive and every Finder request (open a
+// folder, save, rename) needs mu. The listing is applied under mu only if
+// no local write happened while it ran; otherwise it could undo that
+// write (a file saved meanwhile isn't in the listing and would look
+// deleted). After maxSyncTries stale listings it falls back to listing
+// with mu held, so a busy writer can't starve syncing forever.
+const maxSyncTries = 3
+
+func (t *Tree) sync(ctx context.Context, ids []string, recursive bool) error {
+	tries := 0
+	for len(ids) > 0 {
+		if tries == maxSyncTries {
+			t.mu.Lock()
+			defer t.mu.Unlock()
+			return t.syncIDs(ctx, ids, recursive)
+		}
+		t.mu.Lock()
+		gen := t.writeGen
+		t.mu.Unlock()
+		batch, err := t.collect(ctx, ids, recursive)
+		if err != nil {
+			return err
+		}
+		t.mu.Lock()
+		if t.writeGen != gen {
+			t.mu.Unlock()
+			tries++
+			continue
+		}
+		newDirs, err := t.apply(batch)
+		t.mu.Unlock()
+		if err != nil {
+			return err
+		}
+		tries = 0
+		if !recursive {
+			return nil
+		}
+		ids = newDirs
 	}
+	return nil
+}
+
+type listing struct {
+	rec     *Record
+	entries []entry
+}
+
+// syncIDs lists and applies with mu held (the fallback in sync).
+func (t *Tree) syncIDs(ctx context.Context, ids []string, recursive bool) error {
+	batch, err := t.collect(ctx, ids, recursive)
+	if err != nil {
+		return err
+	}
+	newDirs, err := t.apply(batch)
+	if err != nil {
+		return err
+	}
+	if recursive && len(newDirs) > 0 {
+		return t.syncIDs(ctx, newDirs, true)
+	}
+	return nil
+}
+
+// collect lists the folders (network work). It reads the store but
+// changes nothing, so it runs without mu.
+func (t *Tree) collect(ctx context.Context, ids []string, recursive bool) ([]listing, error) {
 	var batch []listing
 	seen := map[string]bool{}
 	queue := append([]string(nil), ids...)
@@ -164,7 +237,7 @@ func (t *Tree) syncIDs(ctx context.Context, ids []string, recursive bool) error 
 				}
 				continue
 			}
-			return err
+			return nil, err
 		}
 		batch = append(batch, listing{r, entries})
 		if recursive {
@@ -179,8 +252,14 @@ func (t *Tree) syncIDs(ctx context.Context, ids []string, recursive bool) error 
 			}
 		}
 	}
+	return batch, nil
+}
+
+// apply brings the store up to date with listings. Call with mu held.
+// It returns folders it saw for the first time, to be listed next.
+func (t *Tree) apply(batch []listing) ([]string, error) {
 	if len(batch) == 0 {
-		return nil
+		return nil, nil
 	}
 	var newDirs []string
 	err := t.S.db.Update(func(tx *bolt.Tx) error {
@@ -285,15 +364,12 @@ func (t *Tree) syncIDs(ctx context.Context, ids []string, recursive bool) error 
 		return nil
 	})
 	if err != nil {
-		return err
+		return nil, err
 	}
 	for _, l := range batch {
 		t.listed[l.rec.ID] = true
 	}
-	if recursive && len(newDirs) > 0 {
-		return t.syncIDs(ctx, newDirs, true)
-	}
-	return nil
+	return newDirs, nil
 }
 
 // Changed is told about a path the backend says changed. It forgets the

@@ -578,6 +578,7 @@ final class AppModel: ObservableObject {
         }
         updateRate(s)
         status = s
+        finder.engineConnected(s.connected)
         finder.engineAnchor(s.fpAnchor)
         await refreshItems(force: false)
         await finder.measure()

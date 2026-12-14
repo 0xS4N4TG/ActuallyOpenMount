@@ -172,6 +172,7 @@ func (t *Tree) CreateFile(ctx context.Context, parent, name string, body io.Read
 		return nil, err
 	}
 	t.mu.Lock()
+	t.writeGen++ // a sync listing taken before this is stale
 	defer t.mu.Unlock()
 	dir, err := t.parentDir(parent)
 	if err != nil {
@@ -195,6 +196,7 @@ func (t *Tree) CreateFile(ctx context.Context, parent, name string, body io.Read
 // it and the file itself is left alone; conflict then names the copy.
 func (t *Tree) WriteContent(ctx context.Context, id, base string, body io.Reader, size int64, mod time.Time) (r *Record, conflict *Record, err error) {
 	t.mu.Lock()
+	t.writeGen++ // a sync listing taken before this is stale
 	defer t.mu.Unlock()
 	cur, err := t.S.Get(id)
 	if err != nil {
@@ -239,6 +241,7 @@ func (t *Tree) MakeDir(ctx context.Context, parent, name string) (*Record, error
 		return nil, err
 	}
 	t.mu.Lock()
+	t.writeGen++ // a sync listing taken before this is stale
 	defer t.mu.Unlock()
 	dir, err := t.parentDir(parent)
 	if err != nil {
@@ -298,6 +301,7 @@ func (t *Tree) Update(ctx context.Context, id string, c ItemChange) (*Record, er
 	}
 
 	t.mu.Lock()
+	t.writeGen++ // a sync listing taken before this is stale
 	defer t.mu.Unlock()
 	if parent != cur.Parent || name != cur.Name {
 		dir, err := t.parentDir(parent)
@@ -368,6 +372,7 @@ func removeTree(v *vfs.VFS, p string) error {
 // Finder's Trash; what was inside a folder comes back on restore.
 func (t *Tree) Trash(ctx context.Context, id string) error {
 	t.mu.Lock()
+	t.writeGen++ // a sync listing taken before this is stale
 	defer t.mu.Unlock()
 	cur, err := t.S.Get(id)
 	if err != nil {
@@ -428,6 +433,7 @@ func (t *Tree) Delete(ctx context.Context, id, base string) error {
 			return err
 		}
 		t.mu.Lock()
+		t.writeGen++ // a sync listing taken before this is stale
 		defer t.mu.Unlock()
 		return t.S.db.Update(func(tx *bolt.Tx) error {
 			r, err := getRecord(tx, id)
@@ -438,6 +444,7 @@ func (t *Tree) Delete(ctx context.Context, id, base string) error {
 		})
 	}
 	t.mu.Lock()
+	t.writeGen++ // a sync listing taken before this is stale
 	defer t.mu.Unlock()
 	if err := removeTree(t.V, cur.Path); err != nil && !errors.Is(err, vfs.ENOENT) {
 		return err

@@ -28,8 +28,11 @@ final class FinderDomain: ObservableObject {
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!
 
     init() {
-        // Sent when a domain property such as userEnabled changes.
-        observer = NotificationCenter.default.addObserver(forName: .NSFileProviderDomainDidChange, object: nil, queue: .main) { [weak self] _ in
+        // NSFileProviderDomainDidChange is iOS-only, so on the Mac look
+        // again whenever Sealdrive comes to the front (the user may have
+        // turned the switch off in System Settings). While the switch is
+        // off, watchWhileOff also checks every 2 seconds.
+        observer = NotificationCenter.default.addObserver(forName: NSApplication.didBecomeActiveNotification, object: nil, queue: .main) { [weak self] _ in
             Task { @MainActor in await self?.refresh() }
         }
     }
@@ -150,6 +153,23 @@ final class FinderDomain: ObservableObject {
         guard state == .on, let anchor, anchor != lastAnchor else { return }
         lastAnchor = anchor
         signal()
+    }
+
+    /// While the drive is locked the extension answers notAuthenticated,
+    /// and macOS then stops asking it about those items. On iOS
+    /// signalErrorResolved would clear that; on the Mac it doesn't exist,
+    /// so disconnect the domain while locked (Finder shows the reason) and
+    /// reconnect on unlock, which makes the system try again.
+    private var lastConnected: Bool?
+    func engineConnected(_ connected: Bool) {
+        guard state == .on, let m = manager, connected != lastConnected else { return }
+        lastConnected = connected
+        if connected {
+            m.reconnect { _ in }
+            m.signalEnumerator(for: .workingSet) { _ in }
+        } else {
+            m.disconnect(reason: "Sealdrive is locked. Open Sealdrive to unlock it.", options: .temporary) { _ in }
+        }
     }
 
     func signal() {

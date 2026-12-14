@@ -116,6 +116,9 @@ for s in 16 32 128 256 512; do
   sips -z "$s" "$s" "$ROOT/app/Resources/AppIcon.png" --out "$ICONSET/icon_${s}x${s}.png" >/dev/null
   sips -z "$((s * 2))" "$((s * 2))" "$ROOT/app/Resources/AppIcon.png" --out "$ICONSET/icon_${s}x${s}@2x.png" >/dev/null
 done
+# The Xcode-built app has no Resources folder of its own (no asset
+# catalog), and iconutil won't create it, which left the app iconless.
+mkdir -p "$APP/Contents/Resources"
 iconutil -c icns "$ICONSET" -o "$APP/Contents/Resources/AppIcon.icns"
 
 echo "==> Signing (ad-hoc, not notarized)"
