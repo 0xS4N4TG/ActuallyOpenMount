@@ -154,8 +154,11 @@ private struct WelcomeStep: View {
             Button {
                 model.signIn()
             } label: {
-                Label("Sign in with Google", systemImage: "person.crop.circle.badge.checkmark")
-                    .frame(maxWidth: 260)
+                HStack(spacing: 10) {
+                    GoogleMark().frame(width: 18, height: 18)
+                    Text("Sign in with Google")
+                }
+                .frame(maxWidth: 260)
             }
             .glassButton(prominent: true).controlSize(.large)
             ErrorLine(text: model.message)
