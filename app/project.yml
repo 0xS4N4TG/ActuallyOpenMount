@@ -1,4 +1,4 @@
-# XcodeGen project for Sealdrive: the menu bar app and its Finder
+# XcodeGen project for Lockling (internal name Sealdrive): the menu bar app and its Finder
 # extension (File Provider). scripts/build-app.sh generates the project
 # and builds it; to work in Xcode:
 #   scripts/build-app.sh --project-only && open app/Sealdrive.xcodeproj
@@ -31,7 +31,8 @@ targets:
       - path: Sources/Sealdrive
     settings:
       base:
-        PRODUCT_NAME: Sealdrive
+        # The visible name. Target, scheme and source folder stay "Sealdrive".
+        PRODUCT_NAME: Lockling
         PRODUCT_BUNDLE_IDENTIFIER: io.github.0xs4n4tg.sealdrive
         # Made from Info.plist.in by scripts/build-app.sh (version and the
         # Google OAuth client go in there).
@@ -57,7 +58,8 @@ targets:
     info:
       path: Generated/SealdriveFileProvider-Info.plist
       properties:
-        CFBundleDisplayName: Sealdrive
+        CFBundleName: Lockling
+        CFBundleDisplayName: Lockling
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: "13.0"
@@ -66,6 +68,10 @@ targets:
           NSExtensionPointIdentifier: com.apple.fileprovider-nonui
           NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).FileProviderExtension
           NSExtensionFileProviderSupportsEnumeration: true
+          NSExtensionFileProviderActions:
+            - NSExtensionFileProviderActionIdentifier: io.github.0xs4n4tg.sealdrive.share
+              NSExtensionFileProviderActionName: Copy Lockling Link
+              NSExtensionFileProviderActionActivationRule: "fileproviderItems.@count == 1"
           # Up to 4 range requests at once for streaming (PRD 6.3).
           NSExtensionFileProviderDownloadPipelineDepth: 4
     entitlements:

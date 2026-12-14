@@ -1,4 +1,4 @@
-# How Sealdrive keeps files private
+# How Lockling keeps files private
 
 This page explains the design and, just as important, its limits.
 
@@ -55,7 +55,7 @@ unchanged, so any copy of rclone can read your files in an emergency (see
   base32. The rclone password and salt are derived from the master key with
   HKDF-SHA256.
 
-OpenMount says it uses AES-256. Sealdrive keeps rclone's tested format instead
+OpenMount says it uses AES-256. Lockling keeps rclone's tested format instead
 of inventing a new one. XSalsa20-Poly1305 is a modern authenticated cipher
 with a 256-bit key; the difference doesn't make your files weaker.
 
@@ -68,7 +68,7 @@ Google **can** see:
 - how many files and folders you have and how they're nested;
 - each file's size, rounded up a little;
 - when files are added or changed;
-- that you use Sealdrive (the folder is called `Sealdrive`).
+- that you use Lockling (the folder is called `Sealdrive`).
 
 Anyone who controls your Google account can delete or corrupt your encrypted
 files, but can't read them. A changed block inside a file fails its check and
@@ -77,12 +77,12 @@ won't open.
 ## Swapped, rolled-back and deleted files
 
 rclone crypt checks each 64 KiB block, but on its own doesn't tie a file's
-contents to its name or version. So Sealdrive keeps a **signed list of your
+contents to its name or version. So Lockling keeps a **signed list of your
 files** (the manifest) in Google Drive's hidden app folder:
 
 - Every encrypted file starts with a 24-byte random nonce, and every block
   of the file is bound to it. The manifest records each file's nonce and
-  size under its encrypted path. When a file is opened, Sealdrive checks the
+  size under its encrypted path. When a file is opened, Lockling checks the
   nonce before handing over any data. A file swapped with another, or put
   back to an older version, has a different nonce and is refused.
 - The manifest is split into 16 parts named by their SHA-256, plus an index
@@ -93,8 +93,8 @@ files** (the manifest) in Google Drive's hidden app folder:
   index put back in Drive is refused, and the drive stays ejected.
 - Moves, renames, deletes and restores from Recently Deleted update the
   list. Two Macs writing at the same time merge their changes.
-- After connecting, Sealdrive compares the list with what is in Drive and
-  shows files that were changed, added or deleted outside Sealdrive in the
+- After connecting, Lockling compares the list with what is in Drive and
+  shows files that were changed, added or deleted outside Lockling in the
   Drive tab. **Trust Current Files…** starts a new list from what is there
   now, for when you changed the files yourself.
 
@@ -108,7 +108,7 @@ Limits:
 - If two Macs save the list at the same instant, one can briefly miss the
   other's last change; it is written again on the next save.
 - Someone who controls your Google account can still delete files. That is
-  detected and shown, but can't be undone by Sealdrive.
+  detected and shown, but can't be undone by Lockling.
 
 ## The weak spots, plainly
 
@@ -117,10 +117,10 @@ Limits:
    try to guess the password offline. Argon2id with 256 MiB makes each guess
    slow, but a short or reused password can still fall. Use a long passphrase.
 2. **Opened files are kept unencrypted on this Mac.** Finder's copies of
-   the files you open live in Sealdrive's Finder location under
+   the files you open live in Lockling's Finder location under
    `~/Library/CloudStorage/`, as with any cloud drive. macOS removes them
    when the disk runs low, **Settings → Drive → Free Up Space Now** removes
-   them at any time, and **Sign Out** or **Remove Sealdrive from Finder**
+   them at any time, and **Sign Out** or **Remove Lockling from Finder**
    removes them all. Files on their way to and from Drive are staged in
    `~/Library/Caches/Sealdrive/` (left out of backups, cleared an hour after
    use, deleted on sign-out). Turn on **FileVault** so the disk itself is

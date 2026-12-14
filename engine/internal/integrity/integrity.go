@@ -59,9 +59,9 @@ var magic = []byte("RCLONE\x00\x00")
 var (
 	// ErrTampered means the manifest in Drive isn't one this key signed,
 	// or is older than one this Mac has already seen.
-	ErrTampered = errors.New("the list of your files in Google Drive was changed outside Sealdrive")
+	ErrTampered = errors.New("the list of your files in Google Drive was changed outside Lockling")
 	// ErrChanged means a file in Drive isn't the one Sealdrive last wrote.
-	ErrChanged = errors.New("this file was changed in Google Drive outside Sealdrive, so Sealdrive blocked it")
+	ErrChanged = errors.New("this file was changed in Google Drive outside Lockling, so Lockling blocked it")
 	// ErrNotFound is returned by a Store for a missing item.
 	ErrNotFound = errors.New("not found")
 )

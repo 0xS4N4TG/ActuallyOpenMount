@@ -42,7 +42,7 @@ func random(n int) string {
 	return base64.RawURLEncoding.EncodeToString(b)
 }
 
-const page = `<!doctype html><meta charset="utf-8"><title>Sealdrive</title>
+const page = `<!doctype html><meta charset="utf-8"><title>Lockling</title>
 <style>body{font:16px -apple-system,system-ui,sans-serif;display:grid;place-items:center;height:90vh;color:#222}
 @media(prefers-color-scheme:dark){body{background:#1e1e1e;color:#eee}}</style>
 <div><h2>%s</h2><p>%s</p></div>`
@@ -75,7 +75,7 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 		}
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if e := q.Get("error"); e != "" {
-			fmt.Fprintf(w, page, "Sign-in cancelled", "You can close this tab and try again in Sealdrive.")
+			fmt.Fprintf(w, page, "Sign-in cancelled", "You can close this tab and try again in Lockling.")
 			f.finish(Result{Err: fmt.Errorf("Google sign-in was cancelled (%s)", html.EscapeString(e))})
 			return
 		}
@@ -83,7 +83,7 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 		defer cancel()
 		tok, err := conf.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(verifier))
 		if err != nil {
-			fmt.Fprintf(w, page, "Sign-in didn't finish", "Go back to Sealdrive and try again.")
+			fmt.Fprintf(w, page, "Sign-in didn't finish", "Go back to Lockling and try again.")
 			f.finish(Result{Err: fmt.Errorf("finish Google sign-in: %w", err)})
 			return
 		}
@@ -94,13 +94,13 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 		}
 		if granted, _ := tok.Extra("scope").(string); granted != "" {
 			if miss := cloud.MissingScopes(granted); len(miss) > 0 {
-				fmt.Fprintf(w, page, "Sealdrive needs both permissions", "Go back to Sealdrive, sign in again, and leave both Google Drive boxes ticked.")
-				f.finish(Result{Err: errors.New("Google sign-in left out a permission Sealdrive needs; sign in again and keep both Drive boxes ticked")})
+				fmt.Fprintf(w, page, "Lockling needs both permissions", "Go back to Lockling, sign in again, and leave both Google Drive boxes ticked.")
+				f.finish(Result{Err: errors.New("Google sign-in left out a permission Lockling needs; sign in again and keep both Drive boxes ticked")})
 				return
 			}
 		}
 		b, _ := json.Marshal(tok)
-		fmt.Fprintf(w, page, "You're signed in", "You can close this tab and go back to Sealdrive.")
+		fmt.Fprintf(w, page, "You're signed in", "You can close this tab and go back to Lockling.")
 		f.finish(Result{TokenJSON: string(b)})
 	})
 	f.srv = &http.Server{Handler: mux, ReadHeaderTimeout: 10 * time.Second}

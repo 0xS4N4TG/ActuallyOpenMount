@@ -25,6 +25,10 @@ final class FinderDomain: ObservableObject {
     private var sizeTask: Task<Void, Never>?
     private var lastSize = Date.distantPast
 
+    /// The name Finder's sidebar and System Settings show for the location.
+    /// The domain identifier ("vault-<id>") is separate and never changes.
+    static let displayName = "Lockling"
+
     static let settingsURL = URL(string: "x-apple.systempreferences:com.apple.LoginItems-Settings.extension")!
 
     init() {
@@ -66,7 +70,16 @@ final class FinderDomain: ObservableObject {
             for d in existing where d.identifier != id {
                 try? await NSFileProviderManager.remove(d)
             }
-            let d = existing.first(where: { $0.identifier == id }) ?? NSFileProviderDomain(identifier: id, displayName: "Sealdrive")
+            // Always build the domain from the current display name rather
+            // than reusing the registered object. NSFileProviderDomain's
+            // displayName is read-only, and FileProvider documents that
+            // add() on an identifier that already exists "will update the
+            // display name and hidden state of the domain and succeed". So
+            // an install that still shows the old name ("Sealdrive") is
+            // renamed in place by this same call: no remove, so the
+            // domain's local state (downloaded copies, Keep Downloaded
+            // pins) is untouched, and the identifier never changes.
+            let d = NSFileProviderDomain(identifier: id, displayName: Self.displayName)
             // Finder's Trash shows the Drive bin (PRD 6.5).
             d.supportsSyncingTrash = true
             if #available(macOS 15.0, *) {
@@ -77,13 +90,34 @@ final class FinderDomain: ObservableObject {
             // Adding again updates userInfo; it is harmless when unchanged.
             try await NSFileProviderManager.add(d)
             domain = d
+            await renameIfStale(d, id: id, port: port, token: token)
             await refresh()
         } catch {
-            state = .failed("Couldn't add Sealdrive to Finder: \(error.localizedDescription)")
+            state = .failed("Couldn't add Lockling to Finder: \(error.localizedDescription)")
         }
     }
 
-    /// Removes the Sealdrive location from Finder. Files that were never
+    /// Safety net for the rename: if add() left the registered display name
+    /// as it was (it should not), remove the domain keeping its downloaded
+    /// data and add it again under the same identifier. Tried once per Mac
+    /// (remembered in UserDefaults), so a system that keeps reporting an
+    /// old name can never make this loop on every launch.
+    private func renameIfStale(_ wanted: NSFileProviderDomain, id: NSFileProviderDomainIdentifier, port: Int, token: String) async {
+        let key = "finderDomainRenameFallbackTried"
+        guard !UserDefaults.standard.bool(forKey: key),
+              let now = try? await NSFileProviderManager.domains(),
+              let registered = now.first(where: { $0.identifier == id }),
+              registered.displayName != Self.displayName else { return }
+        UserDefaults.standard.set(true, forKey: key)
+        do {
+            _ = try await NSFileProviderManager.remove(registered, mode: .preserveDownloadedUserData)
+            try await NSFileProviderManager.add(wanted)
+        } catch {
+            // Leave the old name rather than fail the whole launch.
+        }
+    }
+
+    /// Removes the Lockling location from Finder. Files that were never
     /// uploaded can't be left there: the engine has them in its upload
     /// queue already.
     func remove() async {
@@ -168,7 +202,7 @@ final class FinderDomain: ObservableObject {
             m.reconnect { _ in }
             m.signalEnumerator(for: .workingSet) { _ in }
         } else {
-            m.disconnect(reason: "Sealdrive is locked. Open Sealdrive to unlock it.", options: .temporary) { _ in }
+            m.disconnect(reason: "Lockling is locked. Open Lockling to unlock it.", options: .temporary) { _ in }
         }
     }
 

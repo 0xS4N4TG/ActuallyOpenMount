@@ -1,0 +1,279 @@
+import AppKit
+import Quartz
+import SwiftUI
+
+// MARK: - Motion
+
+/// One set of springs for the whole app. With Reduce Motion on, things
+/// fade instead of moving.
+enum Motion {
+    static func spring(_ reduce: Bool) -> Animation {
+        reduce ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.85)
+    }
+
+    static func hover(_ reduce: Bool) -> Animation? {
+        reduce ? nil : .easeOut(duration: 0.15)
+    }
+
+    /// Slides in from an edge and fades, or only fades with Reduce Motion.
+    static func slide(_ edge: Edge, _ reduce: Bool) -> AnyTransition {
+        reduce ? .opacity : .move(edge: edge).combined(with: .opacity)
+    }
+}
+
+extension View {
+    /// `.contentTransition(.numericText())` on macOS 14+, opacity before.
+    @ViewBuilder
+    func numericTransition() -> some View {
+        if #available(macOS 14.0, *) {
+            self.contentTransition(.numericText())
+        } else {
+            self.contentTransition(.opacity)
+        }
+    }
+}
+
+// MARK: - Checkbox
+
+/// A rounded-square checkbox. `mixed` draws a minus, for "some selected".
+struct CheckBox: View {
+    var checked: Bool
+    var mixed: Bool = false
+    var size: CGFloat = 16
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            ZStack {
+                RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                    .fill(checked || mixed ? Palette.ink : Color.clear)
+                RoundedRectangle(cornerRadius: size * 0.3, style: .continuous)
+                    .strokeBorder(checked || mixed ? Color.clear : Color.secondary.opacity(0.6), lineWidth: 1.25)
+                if checked || mixed {
+                    Image(systemName: mixed ? "minus" : "checkmark")
+                        .font(.system(size: size * 0.6, weight: .bold))
+                        .foregroundStyle(Palette.onInk)
+                        .transition(.scale(scale: 0.6).combined(with: .opacity))
+                }
+            }
+            .frame(width: size, height: size)
+            .contentShape(Rectangle().inset(by: -4))
+            .animation(.easeOut(duration: 0.12), value: checked || mixed)
+        }
+        .buttonStyle(.plain)
+        .accessibilityLabel(checked ? "Selected" : "Not selected")
+    }
+}
+
+// MARK: - File drops onto tables
+
+/// A transparent AppKit view that takes file drags but lets every click,
+/// scroll and right-click through.
+///
+/// A SwiftUI `.onDrop` on a `Table` never fires: SwiftUI puts its drop
+/// target view *behind* the NSTableView, and AppKit gives a drag to the
+/// frontmost view under the pointer that registered for the dragged type
+/// (or its ancestors), so the table swallows it. AppKit's drag lookup
+/// (`-[NSView _hitTest:dragTypes:]`) doesn't use `hitTest(_:)`, so this
+/// view sits in front, returns nil from `hitTest` for mouse events, and
+/// still receives the drag.
+struct FileDropCatcher: NSViewRepresentable {
+    @Binding var isTargeted: Bool
+    var enabled: Bool = true
+    var onDrop: ([URL]) -> Void
+
+    func makeNSView(context: Context) -> CatcherView {
+        let v = CatcherView()
+        v.registerForDraggedTypes([.fileURL])
+        return v
+    }
+
+    func updateNSView(_ v: CatcherView, context: Context) {
+        v.enabled = enabled
+        v.onDrop = onDrop
+        v.onTarget = { t in
+            if isTargeted != t { isTargeted = t }
+        }
+    }
+
+    final class CatcherView: NSView {
+        var enabled = true
+        var onDrop: ([URL]) -> Void = { _ in }
+        var onTarget: (Bool) -> Void = { _ in }
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        private func urls(_ info: NSDraggingInfo) -> [URL] {
+            info.draggingPasteboard.readObjects(forClasses: [NSURL.self],
+                                                options: [.urlReadingFileURLsOnly: true]) as? [URL] ?? []
+        }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            guard enabled, !urls(sender).isEmpty else { return [] }
+            onTarget(true)
+            return .copy
+        }
+
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            enabled ? .copy : []
+        }
+
+        override func draggingExited(_ sender: NSDraggingInfo?) { onTarget(false) }
+        override func draggingEnded(_ sender: NSDraggingInfo) { onTarget(false) }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            onTarget(false)
+            let list = urls(sender)
+            guard enabled, !list.isEmpty else { return false }
+            onDrop(list)
+            return true
+        }
+    }
+}
+
+// MARK: - Window access
+
+/// Hands the hosting NSWindow to SwiftUI, for key handling and Quick Look.
+struct WindowReader: NSViewRepresentable {
+    var onWindow: (NSWindow?) -> Void
+
+    func makeNSView(context: Context) -> ReaderView {
+        let v = ReaderView()
+        v.onWindow = onWindow
+        return v
+    }
+
+    func updateNSView(_ v: ReaderView, context: Context) { v.onWindow = onWindow }
+
+    final class ReaderView: NSView {
+        var onWindow: (NSWindow?) -> Void = { _ in }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            let w = window
+            DispatchQueue.main.async { [weak self] in self?.onWindow(w) }
+        }
+    }
+}
+
+extension NSWindow {
+    /// The toolbar's search field (from `.searchable`), if any.
+    func findSearchField() -> NSSearchField? {
+        func walk(_ v: NSView) -> NSSearchField? {
+            if let s = v as? NSSearchField { return s }
+            for sub in v.subviews { if let s = walk(sub) { return s } }
+            return nil
+        }
+        if let items = toolbar?.items {
+            for item in items {
+                if let s = (item as? NSSearchToolbarItem)?.searchField { return s }
+                if let v = item.view, let s = walk(v) { return s }
+            }
+        }
+        return contentView?.superview.flatMap(walk)
+    }
+
+    /// Puts the cursor in the toolbar's search field (⌘F).
+    func focusSearch() {
+        if let item = toolbar?.items.compactMap({ $0 as? NSSearchToolbarItem }).first {
+            item.beginSearchInteraction()
+        } else if let field = findSearchField() {
+            makeFirstResponder(field)
+        }
+    }
+
+    /// True while the person is typing in a text field of this window.
+    var isEditingText: Bool { firstResponder is NSText }
+}
+
+// MARK: - Quick Look
+
+/// Space-bar Quick Look for drive items. The panel finds its controller in
+/// the main window's responder chain, so this responder is put just after
+/// the window while the Files view is on screen.
+final class QuickLookController: NSResponder, QLPreviewPanelDataSource, QLPreviewPanelDelegate {
+    static let shared = QuickLookController()
+    private var urls: [URL] = []
+    private weak var window: NSWindow?
+
+    func attach(to window: NSWindow?) {
+        guard let window, self.window !== window else { return }
+        detach()
+        self.window = window
+        nextResponder = window.nextResponder
+        window.nextResponder = self
+    }
+
+    func detach() {
+        if let window, window.nextResponder === self { window.nextResponder = nextResponder }
+        window = nil
+    }
+
+    var isShowing: Bool { QLPreviewPanel.sharedPreviewPanelExists() && QLPreviewPanel.shared().isVisible }
+
+    func toggle(_ urls: [URL]) {
+        if isShowing {
+            QLPreviewPanel.shared().orderOut(nil)
+            return
+        }
+        guard !urls.isEmpty else { return }
+        self.urls = urls
+        let panel = QLPreviewPanel.shared()!
+        panel.updateController()
+        panel.makeKeyAndOrderFront(nil)
+        panel.reloadData()
+    }
+
+    /// Follows the selection while the panel is open, like Finder.
+    func update(_ urls: [URL]) {
+        guard isShowing, !urls.isEmpty, urls != self.urls else { return }
+        self.urls = urls
+        QLPreviewPanel.shared().reloadData()
+    }
+
+    override func acceptsPreviewPanelControl(_ panel: QLPreviewPanel!) -> Bool { true }
+
+    override func beginPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        panel.dataSource = self
+        panel.delegate = self
+    }
+
+    override func endPreviewPanelControl(_ panel: QLPreviewPanel!) {
+        panel.dataSource = nil
+        panel.delegate = nil
+    }
+
+    func numberOfPreviewItems(in panel: QLPreviewPanel!) -> Int { urls.count }
+
+    func previewPanel(_ panel: QLPreviewPanel!, previewItemAt index: Int) -> QLPreviewItem! {
+        urls.indices.contains(index) ? urls[index] as NSURL : nil
+    }
+}
+
+// MARK: - Folder item counts
+
+/// How many items each folder holds, listed once and cached, for the
+/// "16 FILES" line on folder cards.
+@MainActor
+final class FolderCounts: ObservableObject {
+    static let shared = FolderCounts()
+    @Published private(set) var text: [String: String] = [:]
+    private var loadedAt: [String: Date] = [:]
+    private var inFlight: Set<String> = []
+
+    func load(_ path: String, model: AppModel) async {
+        if let t = loadedAt[path], Date().timeIntervalSince(t) < 60 { return }
+        guard !inFlight.contains(path), model.status.connected else { return }
+        inFlight.insert(path)
+        defer { inFlight.remove(path) }
+        guard let items = try? await model.list(path) else { return }
+        let dirs = items.filter(\.isDir).count
+        let files = items.count - dirs
+        let f = files == 1 ? "1 file" : "\(files) files"
+        let d = dirs == 1 ? "1 folder" : "\(dirs) folders"
+        let line: String
+        if items.isEmpty { line = "Empty" } else if dirs == 0 { line = f } else if files == 0 { line = d } else { line = "\(f) · \(d)" }
+        text[path] = line
+        loadedAt[path] = Date()
+    }
+}

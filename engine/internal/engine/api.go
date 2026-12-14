@@ -123,6 +123,7 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 	post("/share", func(r *http.Request) (any, error) {
 		var in struct {
 			Path  string
+			ID    string // a Finder item ID (the extension's Copy Link)
 			Hours float64
 		}
 		if err := decode(r, &in); err != nil {
@@ -130,6 +131,13 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		}
 		if in.Hours == 0 {
 			in.Hours = 7 * 24
+		}
+		if in.ID != "" {
+			p, err := e.fpPath(in.ID)
+			if err != nil {
+				return nil, err
+			}
+			in.Path = p
 		}
 		return e.Share(r.Context(), in.Path, time.Duration(in.Hours*float64(time.Hour)))
 	})

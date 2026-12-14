@@ -50,7 +50,7 @@ struct SettingsTab: View {
                 // Security card
                 settingsCard(
                     title: "Security",
-                    footer: "Your password unlocks Sealdrive on another Mac. The recovery key gets you back in if you forget the password. Neither ever leaves this Mac in readable form."
+                    footer: "Your password unlocks Lockling on another Mac. The recovery key gets you back in if you forget the password. Neither ever leaves this Mac in readable form."
                 ) {
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
@@ -114,7 +114,7 @@ struct SettingsTab: View {
                     Divider().overlay(Theme.border)
                     HStack {
                         Spacer()
-                        Button("Remove Sealdrive from Finder…", role: .destructive) { confirmRemove = true }
+                        Button("Remove Lockling from Finder…", role: .destructive) { confirmRemove = true }
                             .buttonStyle(.plain)
                             .font(.system(size: 12, weight: .semibold))
                             .foregroundStyle(Theme.danger)
@@ -126,7 +126,7 @@ struct SettingsTab: View {
                 // General card
                 settingsCard(title: "General") {
                     Toggle(isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) })) {
-                        Text("Open Sealdrive at login")
+                        Text("Open Lockling at login")
                             .font(.system(size: 13, weight: .medium))
                             .foregroundStyle(.white)
                     }
@@ -146,7 +146,7 @@ struct SettingsTab: View {
                 // About card
                 settingsCard(
                     title: "About",
-                    footer: "Sealdrive encrypts your files on this Mac with rclone's crypt format and stores them in your own Google Drive."
+                    footer: "Lockling encrypts your files on this Mac with rclone's crypt format and stores them in your own Google Drive."
                 ) {
                     settingsRow("Version", value: AppConfig.version)
                     Divider().overlay(Theme.border)
@@ -187,17 +187,17 @@ struct SettingsTab: View {
         } message: {
             Text("The downloaded copies of files you opened are removed from this Mac. They stay in Finder and in Google Drive, and download again when you open them. Files you keep on this Mac stay.")
         }
-        .alert("Remove Sealdrive from Finder?", isPresented: $confirmRemove) {
+        .alert("Remove Lockling from Finder?", isPresented: $confirmRemove) {
             Button("Remove", role: .destructive) { Task { await model.removeFromFinder() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Sealdrive leaves Finder's sidebar and its copies on this Mac are removed. Your files stay in Google Drive. Add it back from here at any time.")
+            Text("Lockling leaves Finder's sidebar and its copies on this Mac are removed. Your files stay in Google Drive. Add it back from here at any time.")
         }
-        .alert("Sign out of Sealdrive?", isPresented: $confirmSignOut) {
+        .alert("Sign out of Lockling?", isPresented: $confirmSignOut) {
             Button("Sign Out", role: .destructive) { Task { await model.signOut() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Sealdrive leaves Finder and this Mac forgets your key. Your files stay safe in Google Drive. To sign back in you need your password or recovery key.")
+            Text("Lockling leaves Finder and this Mac forgets your key. Your files stay safe in Google Drive. To sign back in you need your password or recovery key.")
         }
     }
 
@@ -266,7 +266,7 @@ struct ChangePasswordSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Change your Sealdrive password")
+            Text("Change your Lockling password")
                 .font(.system(size: 16, weight: .bold))
                 .foregroundStyle(.white)
             Text("Your other Macs keep working. Use the new password the next time you set up a Mac.")

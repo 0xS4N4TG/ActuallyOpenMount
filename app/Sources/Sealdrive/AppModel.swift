@@ -103,7 +103,7 @@ final class AppModel: ObservableObject {
             guard let self else { return }
             Task { @MainActor in
                 if self.phase != .starting {
-                    self.phase = .failed("Sealdrive's background engine stopped. Its log is in ~/Library/Logs/Sealdrive/engine.log.")
+                    self.phase = .failed("Lockling's background engine stopped. Its log is in ~/Library/Logs/Sealdrive/engine.log.")
                 }
             }
         }
@@ -171,15 +171,15 @@ final class AppModel: ObservableObject {
                     // never delete it: move it aside under a new name and warn.
                     if let kept = Keychain.setAside(Keychain.masterKey(id)) {
                         phase = .unlock
-                        message = "The key saved on this Mac doesn't match the Sealdrive key in Google Drive. "
-                            + "Sealdrive kept the old key in your login keychain as \"\(kept)\". Don't delete it until your files open."
+                        message = "The key saved on this Mac doesn't match the Lockling key in Google Drive. "
+                            + "Lockling kept the old key in your login keychain as \"\(kept)\". Don't delete it until your files open."
                         return
                     }
                 }
             }
             phase = .unlock
         } catch {
-            phase = .failed("Couldn't read your Sealdrive key from Google Drive. \(error.localizedDescription)")
+            phase = .failed("Couldn't read your Lockling key from Google Drive. \(error.localizedDescription)")
         }
     }
 
@@ -280,7 +280,7 @@ final class AppModel: ObservableObject {
 
     private func currentMasterKey() throws -> String {
         guard let id = status.vaultId, let mk = Keychain.get(Keychain.masterKey(id)) else {
-            throw EngineError(message: "This Mac doesn't hold the key right now. Unlock Sealdrive first.", kind: "badKey", status: 0)
+            throw EngineError(message: "This Mac doesn't hold the key right now. Unlock Lockling first.", kind: "badKey", status: 0)
         }
         return mk
     }
@@ -313,7 +313,8 @@ final class AppModel: ObservableObject {
             ])
             self.status = s
             await self.setUpFinder()
-            await self.refreshItems(force: true)
+            // Show the drive now; the item list fills in behind it.
+            Task { await self.refreshItems(force: true) }
         }
         if phase != .ready && phase != .unlock && phase != .turnOnFinder {
             phase = .ready // signed in and unlocked; the Drive tab shows the error and a Connect button
@@ -431,6 +432,17 @@ final class AppModel: ObservableObject {
         await refreshItems(force: true)
     }
 
+    /// Deletes several items, then refreshes once. Returns the paths that
+    /// failed with their error.
+    func delete(_ paths: [String]) async -> [(path: String, error: Error)] {
+        var failed: [(path: String, error: Error)] = []
+        for p in paths {
+            do { let _: Empty = try await engine.post("/files/delete", ["path": p]) } catch { failed.append((p, error)) }
+        }
+        await refreshItems(force: true)
+        return failed
+    }
+
     func trash() async throws -> [DeletedItem] { try await engine.list("/trash") }
 
     func restoreDeleted(_ id: String) async throws {
@@ -495,7 +507,7 @@ final class AppModel: ObservableObject {
             message = "Finder hasn't shown that item yet. Try again in a moment."
         } else {
             tab = .settings
-            message = "Turn Sealdrive on in Finder first (Settings, Finder)."
+            message = "Turn Lockling on in Finder first (Settings, Finder)."
         }
     }
 
@@ -503,11 +515,13 @@ final class AppModel: ObservableObject {
 
     /// Files dropped on the menu bar icon or the drop area are copied into
     /// the Finder location, which uploads them like any other new file.
-    func handleDrop(_ urls: [URL]) {
-        guard let base = finderURL else {
-            message = "Turn Sealdrive on in Finder first, then drop your files again."
+    /// `folder` is a path inside the drive ("" is the top).
+    func handleDrop(_ urls: [URL], into folder: String = "") {
+        guard let root = finderURL else {
+            message = "Turn Lockling on in Finder first, then drop your files again."
             return
         }
+        let base = folder.isEmpty ? root : root.appendingPathComponent(folder, isDirectory: true)
         for src in urls where src.isFileURL {
             let item = DropFile(name: src.lastPathComponent)
             dropFiles.append(item)
@@ -527,13 +541,20 @@ final class AppModel: ObservableObject {
         }
     }
 
-    func handleDrop(providers: [NSItemProvider]) {
+    func handleDrop(providers: [NSItemProvider], into folder: String = "") {
         for p in providers {
             _ = p.loadObject(ofClass: URL.self) { url, _ in
                 guard let url else { return }
-                Task { @MainActor in self.handleDrop([url]) }
+                Task { @MainActor in self.handleDrop([url], into: folder) }
             }
         }
+    }
+
+    /// The local copy of a drive item in the Finder location. Opening it
+    /// downloads it on demand.
+    func localURL(for path: String) -> URL? {
+        guard let root = finderURL else { return nil }
+        return path.isEmpty ? root : root.appendingPathComponent(path)
     }
 
     private func clearDropsLater() {

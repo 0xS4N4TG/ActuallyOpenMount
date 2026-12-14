@@ -5,7 +5,7 @@
 // it. Instead, sharing writes a separate copy of the file encrypted with a
 // fresh random key used for nothing else. The link carries that key in its
 // #fragment, which browsers never send to any server, and the recipient's
-// browser decrypts the copy (see site/s.html on the gh-pages branch).
+// browser decrypts the copy (see s.html on the gh-pages branch).
 //
 // Format (all integers big-endian):
 //
@@ -18,6 +18,14 @@
 // chunks can't be reordered. The metadata says how many data chunks follow,
 // so a cut-short file is detected. Each box is NaCl secretbox
 // (XSalsa20-Poly1305), which the page decrypts with tweetnacl.
+//
+// Streams of unknown length (a folder sent as a zip) use magic
+// "SDSHARE2". The layout is the same, but the metadata carries only the
+// name (size and chunks are 0 and mean nothing), data chunks run to the
+// end, and the last box is a trailer sealed with the nonce for index
+// TrailerIndex. Its JSON holds the true size and chunk count, which the
+// reader checks, so a stream cut anywhere before the trailer is detected.
+// "SDSHARE1" links, made before this, are unchanged and still open.
 package share
 
 import (
@@ -33,9 +41,13 @@ import (
 )
 
 const (
-	Magic     = "SDSHARE1"
-	ChunkSize = 64 << 10
-	KeySize   = 32
+	Magic       = "SDSHARE1" // length known up front
+	MagicStream = "SDSHARE2" // length known only at the end
+	ChunkSize   = 64 << 10
+	KeySize     = 32
+
+	// TrailerIndex is the nonce index of the closing box of a stream.
+	TrailerIndex int64 = 1 << 62
 )
 
 // Meta is the first (encrypted) chunk: what the recipient sees.
@@ -45,6 +57,12 @@ type Meta struct {
 	Chunks int64  `json:"chunks"`
 }
 
+// Trailer is the last box of a stream: the totals.
+type Trailer struct {
+	Size   int64 `json:"size"`
+	Chunks int64 `json:"chunks"`
+}
+
 // NewKey returns a fresh random key for one share.
 func NewKey() (*[KeySize]byte, error) {
 	k := new([KeySize]byte)
@@ -52,6 +70,27 @@ func NewKey() (*[KeySize]byte, error) {
 		return nil, err
 	}
 	return k, nil
+}
+
+// Split divides a share key into two halves, key = a XOR b. The link
+// carries a; an expiry service holds b and only hands it out until the
+// link's time is up. Neither half alone says anything about the key.
+func Split(key *[KeySize]byte) (a, b *[KeySize]byte, err error) {
+	a, err = NewKey()
+	if err != nil {
+		return nil, nil, err
+	}
+	return a, Join(key, a), nil
+}
+
+// Join combines two halves into the key (or the key and one half into the
+// other half): XOR is its own inverse.
+func Join(a, b *[KeySize]byte) *[KeySize]byte {
+	out := new([KeySize]byte)
+	for i := range out {
+		out[i] = a[i] ^ b[i]
+	}
+	return out
 }
 
 func chunkNonce(base [24]byte, i int64) *[24]byte {
@@ -124,57 +163,195 @@ func Encrypt(w io.Writer, r io.Reader, name string, size int64, key *[KeySize]by
 	return nil
 }
 
+// StreamWriter writes a share copy whose length isn't known yet
+// ("SDSHARE2"). Write the plain bytes, then Close to seal the last chunk
+// and the trailer. Close doesn't close the underlying writer.
+type StreamWriter struct {
+	w      io.Writer
+	key    *[KeySize]byte
+	base   [24]byte
+	buf    []byte
+	chunks int64
+	size   int64
+	err    error
+}
+
+// NewStreamWriter writes the header of a stream shown to the recipient as
+// name.
+func NewStreamWriter(w io.Writer, name string, key *[KeySize]byte) (*StreamWriter, error) {
+	s := &StreamWriter{w: w, key: key, buf: make([]byte, 0, ChunkSize)}
+	if _, err := rand.Read(s.base[:]); err != nil {
+		return nil, err
+	}
+	meta, err := json.Marshal(Meta{Name: name})
+	if err != nil {
+		return nil, err
+	}
+	if _, err := w.Write([]byte(MagicStream)); err != nil {
+		return nil, err
+	}
+	if _, err := w.Write(s.base[:]); err != nil {
+		return nil, err
+	}
+	if err := s.put(0, meta); err != nil {
+		return nil, err
+	}
+	return s, nil
+}
+
+func (s *StreamWriter) put(i int64, plain []byte) error {
+	box := secretbox.Seal(nil, plain, chunkNonce(s.base, i), s.key)
+	var l [4]byte
+	binary.BigEndian.PutUint32(l[:], uint32(len(box)))
+	if _, err := s.w.Write(l[:]); err != nil {
+		return err
+	}
+	_, err := s.w.Write(box)
+	return err
+}
+
+func (s *StreamWriter) flush() error {
+	if len(s.buf) == 0 {
+		return nil
+	}
+	s.chunks++
+	s.size += int64(len(s.buf))
+	err := s.put(s.chunks, s.buf)
+	s.buf = s.buf[:0]
+	return err
+}
+
+// Write buffers p and seals every full chunk.
+func (s *StreamWriter) Write(p []byte) (int, error) {
+	if s.err != nil {
+		return 0, s.err
+	}
+	n := 0
+	for len(p) > 0 {
+		take := min(ChunkSize-len(s.buf), len(p))
+		s.buf = append(s.buf, p[:take]...)
+		p = p[take:]
+		n += take
+		if len(s.buf) == ChunkSize {
+			if s.err = s.flush(); s.err != nil {
+				return n, s.err
+			}
+		}
+	}
+	return n, nil
+}
+
+// Size is how many plain bytes were written so far.
+func (s *StreamWriter) Size() int64 { return s.size + int64(len(s.buf)) }
+
+// Close seals what is buffered and writes the trailer.
+func (s *StreamWriter) Close() error {
+	if s.err != nil {
+		return s.err
+	}
+	if err := s.flush(); err != nil {
+		s.err = err
+		return err
+	}
+	t, _ := json.Marshal(Trailer{Size: s.size, Chunks: s.chunks})
+	if err := s.put(TrailerIndex, t); err != nil {
+		s.err = err
+		return err
+	}
+	s.err = errors.New("share stream already closed")
+	return nil
+}
+
 var ErrBad = errors.New("this share link is damaged or the key is wrong")
 
-// Decrypt reads a share copy. It mirrors the browser page and exists for
-// tests and for checking a copy after upload.
+// Decrypt reads a share copy of either format. It mirrors the browser page
+// and exists for tests and for checking a copy after upload.
 func Decrypt(w io.Writer, r io.Reader, key *[KeySize]byte) (*Meta, error) {
 	head := make([]byte, len(Magic)+24)
-	if _, err := io.ReadFull(r, head); err != nil || !bytes.Equal(head[:len(Magic)], []byte(Magic)) {
+	if _, err := io.ReadFull(r, head); err != nil {
+		return nil, ErrBad
+	}
+	magic := head[:len(Magic)]
+	isStream := bytes.Equal(magic, []byte(MagicStream))
+	if !isStream && !bytes.Equal(magic, []byte(Magic)) {
 		return nil, ErrBad
 	}
 	var base [24]byte
 	copy(base[:], head[len(Magic):])
-	get := func(i int64) ([]byte, error) {
+	// get reads one box. With trailerOK it also accepts the closing box
+	// of a stream and says so.
+	get := func(i int64, trailerOK bool) (plain []byte, trailer bool, err error) {
 		var l [4]byte
 		if _, err := io.ReadFull(r, l[:]); err != nil {
-			return nil, ErrBad
+			return nil, false, ErrBad
 		}
 		n := binary.BigEndian.Uint32(l[:])
 		if n > ChunkSize+secretbox.Overhead+4096 {
-			return nil, ErrBad
+			return nil, false, ErrBad
 		}
 		box := make([]byte, n)
 		if _, err := io.ReadFull(r, box); err != nil {
-			return nil, ErrBad
+			return nil, false, ErrBad
 		}
-		plain, ok := secretbox.Open(nil, box, chunkNonce(base, i), key)
-		if !ok {
-			return nil, ErrBad
+		if p, ok := secretbox.Open(nil, box, chunkNonce(base, i), key); ok {
+			return p, false, nil
 		}
-		return plain, nil
+		if trailerOK {
+			if p, ok := secretbox.Open(nil, box, chunkNonce(base, TrailerIndex), key); ok {
+				return p, true, nil
+			}
+		}
+		return nil, false, ErrBad
 	}
-	mb, err := get(0)
+	mb, _, err := get(0, false)
 	if err != nil {
 		return nil, err
 	}
 	var m Meta
-	if err := json.Unmarshal(mb, &m); err != nil || m.Chunks != Chunks(m.Size) {
+	if err := json.Unmarshal(mb, &m); err != nil {
 		return nil, ErrBad
 	}
-	var got int64
-	for i := int64(1); i <= m.Chunks; i++ {
-		p, err := get(i)
+	if !isStream {
+		if m.Chunks != Chunks(m.Size) {
+			return nil, ErrBad
+		}
+		var got int64
+		for i := int64(1); i <= m.Chunks; i++ {
+			p, _, err := get(i, false)
+			if err != nil {
+				return nil, err
+			}
+			got += int64(len(p))
+			if _, err := w.Write(p); err != nil {
+				return nil, err
+			}
+		}
+		if got != m.Size {
+			return nil, ErrBad
+		}
+		return &m, nil
+	}
+	var got, n int64
+	for {
+		p, trailer, err := get(n+1, true)
 		if err != nil {
 			return nil, err
 		}
+		if trailer {
+			var t Trailer
+			if json.Unmarshal(p, &t) != nil || t.Size != got || t.Chunks != n {
+				return nil, ErrBad
+			}
+			if _, err := r.Read(make([]byte, 1)); err != io.EOF {
+				return nil, ErrBad // something after the trailer
+			}
+			m.Size, m.Chunks = got, n
+			return &m, nil
+		}
+		n++
 		got += int64(len(p))
 		if _, err := w.Write(p); err != nil {
 			return nil, err
 		}
 	}
-	if got != m.Size {
-		return nil, ErrBad
-	}
-	return &m, nil
 }

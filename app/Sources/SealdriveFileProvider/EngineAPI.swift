@@ -210,7 +210,7 @@ final class EngineAPI: @unchecked Sendable {
             return NSFileProviderError(.notAuthenticated)
         case (_, "integrity"), (422, _):
             return NSError(domain: NSCocoaErrorDomain, code: NSFileReadCorruptFileError, userInfo: [
-                NSLocalizedDescriptionKey: "Sealdrive won't open this file because it doesn't match what was last saved. Open Sealdrive for details.",
+                NSLocalizedDescriptionKey: "Lockling won't open this file because it doesn't match what was last saved. Open Lockling for details.",
             ])
         default:
             return NSFileProviderError(.cannotSynchronize)
@@ -238,6 +238,21 @@ final class EngineAPI: @unchecked Sendable {
         }, run: dataTask)
         guard http.statusCode == 200 else { throw Self.error(status: http.statusCode, body: data) }
         return try Self.decoder.decode(T.self, from: data)
+    }
+
+    // MARK: Sharing
+
+    /// "preparing" while the engine encrypts and uploads the copy behind
+    /// the link, then "ready", or "failed" (see engine/internal/engine/share.go).
+    struct Share: Decodable { var url: String; var expires: Date; var state: String? }
+
+    /// Makes an expiring share link for a file or folder (Finder's Copy
+    /// Sealdrive Link). The engine answers at once with the link and
+    /// finishes the copy in the background, so the link may not open for a
+    /// moment (or for a while, for a big file or folder).
+    func share(id: String, hours: Double = 7 * 24) async throws -> Share {
+        let body = try JSONSerialization.data(withJSONObject: ["id": id, "hours": hours])
+        return try await json("POST", "/share", [:], body: body)
     }
 
     // MARK: Reading

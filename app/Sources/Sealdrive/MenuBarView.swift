@@ -15,26 +15,37 @@ struct MenuBarView: View {
     var quit: () -> Void
 
     @State private var dropTargeted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    private var canDrop: Bool { model.phase == .ready && model.status.connected }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
+            if canDrop {
+                FolderDropCard()
+                    .padding(.horizontal, 14)
+                    .padding(.top, 14)
+                    .transition(.opacity)
+            }
+
             header
                 .padding(.horizontal, 16)
-                .padding(.top, 16)
-                .padding(.bottom, 14)
+                .padding(.top, 14)
+                .padding(.bottom, 12)
 
             if model.phase == .ready {
                 if model.status.isUploading {
-                    Divider().padding(.horizontal, 16)
-                    UploadSection()
-                        .padding(.horizontal, 16)
-                        .padding(.vertical, 12)
+                    UploadSection(height: 52)
+                        .padding(.horizontal, 14)
+                        .padding(.bottom, 12)
+                        .transition(Motion.slide(.top, reduceMotion))
                 }
                 if !model.dropFiles.isEmpty {
                     Divider().padding(.horizontal, 16)
                     DropResults()
                         .padding(.horizontal, 16)
                         .padding(.vertical, 12)
+                        .transition(.opacity)
                 }
                 if let err = model.status.lastError ?? model.message, !err.isEmpty {
                     Divider().padding(.horizontal, 16)
@@ -44,6 +55,7 @@ struct MenuBarView: View {
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
+                        .transition(.opacity)
                 }
             }
 
@@ -52,25 +64,24 @@ struct MenuBarView: View {
                 .padding(.bottom, 12)
                 .padding(.top, 4)
         }
-        .frame(width: 320)
+        .frame(width: 340)
+        .tint(Palette.ink)
+        .animation(Motion.spring(reduceMotion), value: model.status.isUploading)
+        .animation(Motion.spring(reduceMotion), value: model.dropFiles.count)
+        .animation(Motion.spring(reduceMotion), value: canDrop)
+        .animation(.easeOut(duration: 0.15), value: dropTargeted)
         .overlay {
+            // Drops anywhere in the popover work too; the card shows its own highlight.
             if dropTargeted {
                 RoundedRectangle(cornerRadius: 14, style: .continuous)
-                    .strokeBorder(Color.accentColor, lineWidth: 2)
-                    .background(Color.accentColor.opacity(0.08), in: RoundedRectangle(cornerRadius: 14, style: .continuous))
-                    .overlay {
-                        Label("Drop to add to Sealdrive", systemImage: "lock.fill")
-                            .font(.headline)
-                            .foregroundStyle(Color.accentColor)
-                    }
-                    .padding(6)
+                    .strokeBorder(Palette.ink.opacity(0.6), lineWidth: 2)
+                    .padding(4)
                     .allowsHitTesting(false)
                     .transition(.opacity)
             }
         }
-        .animation(.easeOut(duration: 0.15), value: dropTargeted)
         .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
-            guard model.phase == .ready, model.status.connected else { return false }
+            guard canDrop else { return false }
             model.handleDrop(providers: providers)
             return true
         }
@@ -82,18 +93,14 @@ struct MenuBarView: View {
         HStack(alignment: .center, spacing: 12) {
             AppLogo(size: 36)
             VStack(alignment: .leading, spacing: 3) {
-                Text("Sealdrive")
+                Text("Lockling")
                     .font(.headline)
-                HStack(spacing: 6) {
-                    Circle()
-                        .fill(stateColor)
-                        .frame(width: 7, height: 7)
-                    Text(statusLine)
-                        .font(.subheadline)
-                        .foregroundStyle(.secondary)
-                        .lineLimit(1)
-                        .contentTransition(.opacity)
-                }
+                Text(statusLine)
+                    .font(.subheadline)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .contentTransition(.opacity)
+                    .animation(.easeOut(duration: 0.2), value: statusLine)
             }
             Spacer(minLength: 8)
             primaryAction
@@ -112,7 +119,7 @@ struct MenuBarView: View {
                 Label("Finder", systemImage: "folder")
             }
             .glassButton(prominent: true)
-            .help("Show Sealdrive in Finder")
+            .help("Show Lockling in Finder")
         } else {
             Button("Unlock") { openWindow(nil) }
                 .glassButton(prominent: true)
@@ -137,14 +144,7 @@ struct MenuBarView: View {
         if s.paused { return "Uploads paused" }
         if s.isUploading { return model.uploadHeadline }
         let onMac = model.finder.onMacBytes
-        return onMac > 0 ? "Up to date · \(Fmt.bytes(onMac)) on this Mac" : "Up to date · nothing stored on this Mac"
-    }
-
-    private var stateColor: Color {
-        guard model.phase == .ready, model.status.connected else { return .secondary }
-        if model.status.paused { return .orange }
-        if model.status.isUploading { return .accentColor }
-        return .green
+        return onMac > 0 ? "\(Fmt.bytes(onMac)) on this Mac" : "Nothing stored on this Mac"
     }
 
     // MARK: Footer
@@ -160,9 +160,9 @@ struct MenuBarView: View {
                 .help("Search your drive (⌃⌥O)")
                 .disabled(model.phase != .ready)
 
-                iconButton("macwindow", "Open the Sealdrive window") { openWindow(.drive) }
+                iconButton("macwindow", "Open the Lockling window") { openWindow(.drive) }
                 iconButton("gearshape", "Settings") { openWindow(.settings) }
-                iconButton("power", "Quit Sealdrive", quit)
+                iconButton("power", "Quit Lockling", quit)
             }
         }
     }
@@ -175,58 +175,6 @@ struct MenuBarView: View {
         .glassButton(circle: true)
         .help(help)
         .accessibilityLabel(help)
-    }
-}
-
-/// Upload progress: what is uploading, how far, and a pause control.
-struct UploadSection: View {
-    @EnvironmentObject var model: AppModel
-
-    var body: some View {
-        let s = model.status
-        let total = max(s.uploadBytes, 1)
-        let frac = min(1, Double(s.uploadDone) / Double(total))
-        // With many small files the byte total is tiny and jumps around;
-        // show the file count then, and bytes only for real transfers.
-        let showBytes = s.uploadBytes >= 1 << 20
-        VStack(alignment: .leading, spacing: 8) {
-            HStack {
-                ProgressView(value: frac)
-                    .progressViewStyle(.linear)
-                    .tint(s.paused ? .orange : .accentColor)
-                    .animation(.easeOut(duration: 0.25), value: frac)
-                Button {
-                    model.togglePause()
-                } label: {
-                    Image(systemName: s.paused ? "play.fill" : "pause.fill")
-                        .frame(width: 14, height: 14)
-                }
-                .glassButton(circle: true)
-                .help(s.paused ? "Resume uploads" : "Pause uploads")
-            }
-            if showBytes {
-                Text("\(Fmt.bytes(s.uploadDone)) of \(Fmt.bytes(s.uploadBytes))")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            ForEach(Array(s.uploadList.prefix(3).enumerated()), id: \.offset) { _, u in
-                HStack(spacing: 6) {
-                    Image(systemName: "arrow.up.circle")
-                        .foregroundStyle(.secondary)
-                    Text((u.name as NSString).lastPathComponent)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Spacer()
-                    if u.size > 0 {
-                        Text("\(Int(Double(u.done) / Double(max(u.size, 1)) * 100))%")
-                            .foregroundStyle(.secondary)
-                            .monospacedDigit()
-                    }
-                }
-                .font(.callout)
-            }
-        }
     }
 }
 
@@ -268,22 +216,51 @@ extension View {
     /// standard bordered styles on earlier systems.
     @ViewBuilder
     func glassButton(prominent: Bool = false, circle: Bool = false) -> some View {
-        if #available(macOS 26.0, *) {
-            if prominent {
-                self.buttonStyle(.glassProminent)
-                    .buttonBorderShape(circle ? .circle : .capsule)
-                    .controlSize(.large)
-            } else {
-                self.buttonStyle(.glass)
-                    .buttonBorderShape(circle ? .circle : .capsule)
-                    .controlSize(.large)
-            }
+        if prominent {
+            // Primary buttons are a solid ink fill (#F3F5F7 in dark mode)
+            // with dark text, not the system accent.
+            self.buttonStyle(InkButtonStyle(circle: circle))
+        } else if #available(macOS 26.0, *) {
+            self.buttonStyle(.glass)
+                .buttonBorderShape(circle ? .circle : .capsule)
+                .controlSize(.large)
         } else {
-            if prominent {
-                self.buttonStyle(.borderedProminent).controlSize(.large)
-            } else {
-                self.buttonStyle(.bordered).controlSize(.large)
-            }
+            self.buttonStyle(.bordered).controlSize(.large)
+        }
+    }
+}
+
+/// The primary button: a solid ink capsule (or circle) with `onInk` text.
+struct InkButtonStyle: ButtonStyle {
+    var circle = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        InkLabel(configuration: configuration, circle: circle, isEnabled: isEnabled)
+    }
+
+    private struct InkLabel: View {
+        let configuration: Configuration
+        let circle: Bool
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            configuration.label
+                .font(.body.weight(.semibold))
+                .foregroundStyle(Palette.onInk)
+                .padding(.horizontal, circle ? 0 : 16)
+                .frame(minWidth: circle ? 32 : nil, minHeight: 32)
+                .background {
+                    if circle { Circle().fill(Palette.ink) } else { Capsule().fill(Palette.ink) }
+                }
+                .opacity(isEnabled ? (configuration.isPressed ? 0.8 : (hovering ? 0.92 : 1)) : 0.4)
+                .scaleEffect(configuration.isPressed ? 0.97 : 1)
+                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
+                .contentShape(Capsule())
+                .onHover { hovering = $0 }
+                .animation(.easeOut(duration: 0.12), value: configuration.isPressed)
+                .animation(.easeOut(duration: 0.15), value: hovering)
         }
     }
 }

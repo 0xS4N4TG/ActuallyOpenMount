@@ -1,6 +1,6 @@
 # Third-party software
 
-The Sealdrive engine (`engine/`) is built on these projects. Their licences
+The Lockling engine (`engine/`) is built on these projects. Their licences
 travel with the app.
 
 | Project | Used for | Licence |

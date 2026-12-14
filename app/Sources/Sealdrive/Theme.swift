@@ -43,6 +43,62 @@ enum Theme {
     }
 }
 
+extension Color {
+    init(hex: UInt32, alpha: Double = 1) {
+        self.init(.sRGB,
+                  red: Double((hex >> 16) & 0xFF) / 255,
+                  green: Double((hex >> 8) & 0xFF) / 255,
+                  blue: Double(hex & 0xFF) / 255,
+                  opacity: alpha)
+    }
+
+    /// A colour that follows the light or dark appearance.
+    static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            let isDark = appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            let hex = isDark ? dark : light
+            return NSColor(srgbRed: CGFloat((hex >> 16) & 0xFF) / 255,
+                           green: CGFloat((hex >> 8) & 0xFF) / 255,
+                           blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
+        })
+    }
+}
+
+/// The neutral palette: #1F1F1F and #F3F5F7 with greys between, no hue.
+/// In dark mode the "accent" (ink) is #F3F5F7 on #1F1F1F; in light mode
+/// it flips so the same controls stay readable. Green is only for the
+/// connected / on-this-Mac status; red only for destructive actions.
+enum Palette {
+    static let dark = Color(hex: 0x1F1F1F)
+    static let light = Color(hex: 0xF3F5F7)
+    /// Primary fills, checkboxes, selection rings, the tint.
+    static let ink = Color.adaptive(light: 0x1F1F1F, dark: 0xF3F5F7)
+    /// Text and icons on an `ink` fill.
+    static let onInk = Color.adaptive(light: 0xF3F5F7, dark: 0x1F1F1F)
+    /// Translucent selection highlight.
+    static let selection = ink.opacity(0.14)
+    static let ok = Color.green
+
+    /// Chart and storage segments, most to least prominent.
+    static let ramp: [Color] = [
+        .adaptive(light: 0x3E4044, dark: 0xF3F5F7),
+        .adaptive(light: 0x5E6166, dark: 0xC4C7CB),
+        .adaptive(light: 0x8F9297, dark: 0x8F9297),
+        .adaptive(light: 0xB4B7BB, dark: 0x5E6166),
+        .adaptive(light: 0xD6D8DB, dark: 0x3E4044),
+    ]
+
+    /// Folder icon backs, picked per folder name.
+    static let folderBacks: [Color] = [
+        Color(hex: 0xE9EBEE), Color(hex: 0xC6C9CD), Color(hex: 0x8E9196), Color(hex: 0x5C5F63), Color(hex: 0x3D3F42),
+    ]
+
+    static func folderBack(for name: String) -> Color {
+        let hash = name.unicodeScalars.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1.value) }
+        return folderBacks[Int(UInt(bitPattern: hash) % UInt(folderBacks.count))]
+    }
+}
+
 enum Fmt {
     static func bytes(_ n: Int64) -> String {
         if n <= 0 { return "0 B" }

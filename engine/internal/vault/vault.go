@@ -587,7 +587,7 @@ func Unmarshal(b []byte) (*File, error) {
 		return nil, fmt.Errorf("vault.json is damaged: %w", err)
 	}
 	if f.Version != 1 {
-		return nil, fmt.Errorf("vault.json version %d needs a newer Sealdrive", f.Version)
+		return nil, fmt.Errorf("vault.json version %d needs a newer Lockling", f.Version)
 	}
 	sealedOK := func(s string) bool {
 		b, err := base64.StdEncoding.DecodeString(s)

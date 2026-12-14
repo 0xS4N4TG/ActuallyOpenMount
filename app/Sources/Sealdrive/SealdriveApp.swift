@@ -58,7 +58,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         if pending > 0 {
             let alert = NSAlert()
             alert.messageText = pending == 1 ? "1 file is still uploading" : "\(pending) files are still uploading"
-            alert.informativeText = "Sealdrive will finish these uploads before it quits, so nothing is lost. On a slow connection this can take a while."
+            alert.informativeText = "Lockling will finish these uploads before it quits, so nothing is lost. On a slow connection this can take a while."
             alert.addButton(withTitle: "Finish and Quit")
             alert.addButton(withTitle: "Cancel")
             NSApp.activate(ignoringOtherApps: true)
@@ -84,7 +84,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             button.image = Self.icon("externaldrive.fill.badge.checkmark")
             button.action = #selector(togglePopover(_:))
             button.target = self
-            button.toolTip = "Sealdrive"
+            button.toolTip = "Lockling"
             // Dropping files on the icon copies them into the drive.
             button.window?.registerForDraggedTypes([.fileURL])
             button.window?.delegate = dropTarget
@@ -107,13 +107,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // leaving a big gap under the menu bar.
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
-        popover.appearance = NSAppearance(named: .darkAqua)
         popover.behavior = .transient
         popover.animates = true
     }
 
     private static func icon(_ name: String) -> NSImage? {
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: "Sealdrive")
+        let img = NSImage(systemSymbolName: name, accessibilityDescription: "Lockling")
         img?.isTemplate = true
         return img
     }
@@ -198,7 +197,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
                 host.sceneBridgingOptions = [.toolbars, .title]
             }
             let w = NSWindow(contentViewController: host)
-            w.title = "Sealdrive"
+            w.title = "Lockling"
             w.setContentSize(NSSize(width: 960, height: 640))
             w.minSize = NSSize(width: 780, height: 520)
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
@@ -228,9 +227,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let appItem = NSMenuItem()
         main.addItem(appItem)
         let appMenu = NSMenu()
-        appMenu.addItem(withTitle: "About Sealdrive", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        appMenu.addItem(withTitle: "About Lockling", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
         appMenu.addItem(.separator())
-        appMenu.addItem(withTitle: "Quit Sealdrive", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
+        appMenu.addItem(withTitle: "Quit Lockling", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu
 
         let editItem = NSMenuItem()

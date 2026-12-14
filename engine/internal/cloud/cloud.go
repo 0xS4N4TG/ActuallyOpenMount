@@ -4,6 +4,8 @@ package cloud
 
 import (
 	"context"
+	"crypto/rand"
+	"encoding/hex"
 	"encoding/json"
 	"errors"
 	"fmt"
@@ -68,6 +70,14 @@ type Ops interface {
 	Publish(ctx context.Context, fileID string) error
 	// Remove deletes a file for good, bin or not (expired share copies).
 	Remove(ctx context.Context, fileID string) error
+	// ReserveID returns a Drive file ID that Upload can later create a
+	// file under (Drive's files.generateIds), so a share link can be
+	// built before the copy exists.
+	ReserveID(ctx context.Context) (string, error)
+	// Upload creates a file with a reserved ID in the folder parentID
+	// and fills it from r, whose length need not be known. Nothing is
+	// visible under the ID until the last byte is in.
+	Upload(ctx context.Context, id, name, parentID string, r io.Reader) error
 	// Download reads a file's stored (encrypted) bytes by ID; it works for
 	// files in the bin, which have no path in the drive.
 	Download(ctx context.Context, fileID string) (io.ReadCloser, error)
@@ -217,6 +227,32 @@ func (d *Drive) Publish(ctx context.Context, fileID string) error {
 	return err
 }
 
+// ReserveID asks Drive for one unused file ID.
+func (d *Drive) ReserveID(ctx context.Context) (string, error) {
+	r, err := d.svc.Files.GenerateIds().Count(1).Space("drive").Context(ctx).Do()
+	if err != nil {
+		return "", err
+	}
+	if len(r.Ids) != 1 || r.Ids[0] == "" {
+		return "", errors.New("Google Drive didn't return a file ID")
+	}
+	return r.Ids[0], nil
+}
+
+// Upload creates the file id in folder parentID from r. Drive accepts
+// the upload as a resumable one in 8 MiB steps, so r can be a pipe of
+// unknown length. The file shows up only when the last step lands.
+func (d *Drive) Upload(ctx context.Context, id, name, parentID string, r io.Reader) error {
+	f := &drive.File{Id: id, Name: name}
+	if parentID != "" {
+		f.Parents = []string{parentID}
+	}
+	_, err := d.svc.Files.Create(f).
+		Media(r, googleapi.ContentType("application/octet-stream"), googleapi.ChunkSize(8<<20)).
+		Fields("id").Context(ctx).Do()
+	return err
+}
+
 // Download reads a file's bytes by ID, trashed or not.
 func (d *Drive) Download(ctx context.Context, fileID string) (io.ReadCloser, error) {
 	resp, err := d.svc.Files.Get(fileID).Context(ctx).Download()
@@ -322,6 +358,20 @@ func (Local) PruneRevisions(context.Context, string) error { return nil }
 func (Local) Publish(context.Context, string) error { return nil }
 
 func (Local) Remove(context.Context, string) error { return nil }
+
+// ReserveID returns a random ID. The engine stores local share copies
+// by their own ID and never calls Upload on a local backend.
+func (Local) ReserveID(context.Context) (string, error) {
+	var b [16]byte
+	if _, err := rand.Read(b[:]); err != nil {
+		return "", err
+	}
+	return hex.EncodeToString(b[:]), nil
+}
+
+func (Local) Upload(context.Context, string, string, string, io.Reader) error {
+	return errors.New("not available without Google Drive")
+}
 
 func (Local) Download(context.Context, string) (io.ReadCloser, error) {
 	return nil, errors.New("reading items in the bin needs Google Drive")

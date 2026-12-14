@@ -5,10 +5,10 @@
 > with a different client ID can't see your key or your encrypted files, and
 > to it your Drive looks empty. Copy the same `config/google.env` to every
 > Mac you build on, and don't delete or remake the Cloud project. If a build
-> finds encrypted files but no key, Sealdrive refuses to make a new key and
+> finds encrypted files but no key, Lockling refuses to make a new key and
 > tells you this.
 
-Sealdrive signs in with Google using an OAuth client that **you** own. This
+Lockling signs in with Google using an OAuth client that **you** own. This
 takes about ten minutes, once. Nobody else's server is involved: the app
 talks straight to Google from your Mac.
 
@@ -34,8 +34,8 @@ talks straight to Google from your Mac.
    - `https://www.googleapis.com/auth/drive.appdata`
 
    Add nothing else. Both are **non-sensitive** scopes, which is what keeps
-   Sealdrive on Google's light review (see below). `drive.file` only lets
-   Sealdrive see files it made itself, never the rest of your Drive.
+   Lockling on Google's light review (see below). `drive.file` only lets
+   Lockling see files it made itself, never the rest of your Drive.
    `drive.appdata` is the hidden app folder where the password-locked key is
    kept. Don't add `drive`, `drive.readonly` or `drive.metadata`: those are
    restricted scopes and bring a much stricter review.
@@ -48,14 +48,14 @@ talks straight to Google from your Mac.
 
 ## If other people will use your build: basic verification
 
-Because Sealdrive only uses non-sensitive scopes, publishing it for anyone
+Because Lockling only uses non-sensitive scopes, publishing it for anyone
 needs Google's **basic (brand) verification**, not the restricted-scope
 review. There is no fee. Google asks for:
 
 - a **homepage** for the app (a simple page is fine, for example a GitHub
   Pages site),
 - a **privacy policy** page, linked from the homepage, that says what the app
-  does with Google data (Sealdrive: it stores only encrypted files and an
+  does with Google data (Lockling: it stores only encrypted files and an
   encrypted key in the user's own Drive, and sends nothing to any other
   server),
 - an **authorised domain** for both pages, verified as yours in Google Search
@@ -66,18 +66,18 @@ Fill these in under **Branding**, add the domain under **Authorised
 domains**, then submit from **Verification centre**.
 
 When people sign in, Google may show each permission with its own tick box.
-Sealdrive needs both; if one is left unticked, the app says so and asks them
+Lockling needs both; if one is left unticked, the app says so and asks them
 to sign in again.
 
 ## 4. Make the OAuth client
 
 1. Open **APIs & Services → Credentials → Create credentials → OAuth client ID**
    (or **Google Auth Platform → Clients → Create client**).
-2. Application type: **Desktop app**. Name: `Sealdrive for Mac`.
+2. Application type: **Desktop app**. Name: `Lockling for Mac`.
 3. Click **Create**, then copy the **Client ID** and **Client secret**.
 
    For a desktop app the "secret" isn't really secret: Google expects it to
-   ship inside the app. Sealdrive also uses PKCE and a random local port for
+   ship inside the app. Lockling also uses PKCE and a random local port for
    each sign-in.
 
 ## 5. Put the client into your build
@@ -103,5 +103,5 @@ you back to `http://127.0.0.1:<random port>` on your own Mac, and the engine
 keeps the refresh token. The app saves it in your login keychain.
 
 Quick search runs on your Mac over the decrypted file names, so it needs no
-extra Google access. Files that were already in your Drive before Sealdrive
+extra Google access. Files that were already in your Drive before Lockling
 aren't visible to it; see "Files already in your Google Drive" in the README.

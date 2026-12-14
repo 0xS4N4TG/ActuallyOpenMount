@@ -10,6 +10,7 @@ import (
 	"errors"
 	"fmt"
 	"io"
+	"log"
 	"os"
 	"path"
 	"path/filepath"
@@ -76,6 +77,14 @@ type Engine struct {
 	fpStore  *fp.Store
 	fpTree   *fp.Tree
 	fpCancel context.CancelFunc
+
+	// Share links being prepared in the background (guarded by
+	// sharesMu), the Drive ID of the shares folder once looked up, and
+	// a hook tests use to hold a share before it starts.
+	shareJobs  map[string]context.CancelFunc
+	shareDirMu sync.Mutex
+	shareDirID string
+	shareHold  func(id string)
 }
 
 // New makes an engine.
@@ -86,12 +95,12 @@ func New(cfg Config) *Engine {
 // Errors the API maps to status codes.
 var (
 	ErrNotSignedIn  = errors.New("not signed in to Google")
-	ErrNoVault      = errors.New("this account has no Sealdrive yet")
+	ErrNoVault      = errors.New("this account has no Lockling yet")
 	ErrNotConnected = errors.New("the drive isn't connected")
 	// ErrOrphanData means Drive already holds encrypted files but this build
 	// can't see the key for them, so a new key must not be made.
-	ErrOrphanData = errors.New("this Google account already has encrypted Sealdrive files, but this build can't see their key. " +
-		"Build Sealdrive with the same Google client as your other Mac (see docs/google-setup.md), then unlock with your password or recovery key")
+	ErrOrphanData = errors.New("this Google account already has encrypted Lockling files, but this build can't see their key. " +
+		"Build Lockling with the same Google client as your other Mac (see docs/google-setup.md), then unlock with your password or recovery key")
 	// ErrVaultMismatch means vault.json doesn't belong to the files in Drive.
 	ErrVaultMismatch = errors.New("the key in Google Drive doesn't belong to the files in your Sealdrive folder. " +
 		"Nothing was changed. If you have the key on another Mac or a recovery key, keep it safe")
@@ -220,7 +229,7 @@ func (e *Engine) SignOut() error {
 }
 
 // ErrStillConnected means a step needs the drive ejected first.
-var ErrStillConnected = errors.New("disconnect Sealdrive first")
+var ErrStillConnected = errors.New("disconnect Lockling first")
 
 // ClearCache deletes the decrypted copies kept on this Mac. The drive must
 // be ejected, so nothing is open or waiting to upload. Offline folders stay
@@ -380,7 +389,7 @@ func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error
 	if vf, err := e.loadVault(ctx); err != nil {
 		return nil, err
 	} else if vf != nil {
-		return nil, errors.New("this account already has a Sealdrive; unlock it instead")
+		return nil, errors.New("this account already has a Lockling; unlock it instead")
 	}
 	// No vault.json. Make sure that really means a new user: if the data
 	// folder or the marker is there, the key exists somewhere this build
@@ -414,7 +423,7 @@ func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error
 	}
 	if err := e.saveVault(ctx, vf, true); err != nil {
 		if errors.Is(err, storage.ErrVaultExists) {
-			return nil, errors.New("this account already has a Sealdrive; unlock it instead")
+			return nil, errors.New("this account already has a Lockling; unlock it instead")
 		}
 		return nil, fmt.Errorf("couldn't save the key to Google Drive: %w", err)
 	}
@@ -577,14 +586,29 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	if err := vf.Check(m); err != nil {
 		return err
 	}
-	if err := e.checkMarker(ctx, vf, true); err != nil {
-		return err
-	}
 	e.mu.Lock()
 	already := e.stack != nil
 	e.mu.Unlock()
 	if already {
 		return nil
+	}
+	start := time.Now()
+	step := func(name string, t0 time.Time) {
+		log.Printf("connect: %s took %v", name, time.Since(t0).Round(time.Millisecond))
+	}
+	// The marker check is independent of opening the file list and the
+	// drive, which are each a few Google Drive round trips, so it runs
+	// alongside them. Nothing is served until all three succeed.
+	markerErr := make(chan error, 1)
+	go func() {
+		t0 := time.Now()
+		err := e.checkMarker(ctx, vf, true)
+		step("marker check", t0)
+		markerErr <- err
+	}()
+	fail := func(err error) error {
+		<-markerErr
+		return err
 	}
 	// The cache only stages files on their way to and from Finder, which
 	// keeps its own copies (PRD 6.7): 2 GB, and cleared after an hour unused.
@@ -594,15 +618,25 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 			return fmt.Errorf("cache size: %w", err)
 		}
 	}
+	t0 := time.Now()
 	man, err := e.openManifest(ctx, b, m, vf, false)
+	step("signed file list", t0)
 	if err != nil {
-		return err
+		return fail(err)
 	}
 	cacheDir := filepath.Join(e.cfg.CacheDir, vf.VaultID)
+	t0 = time.Now()
 	st, err := storage.Open(context.Background(), b, m, e.ctl, storage.Options{CacheDir: cacheDir, CacheMaxSize: size, CacheMaxAge: stagingMaxAge, Tracker: man})
+	step("open drive", t0)
 	if err != nil {
+		return fail(err)
+	}
+	if err := <-markerErr; err != nil {
+		st.Close(0)
+		man.Close(0)
 		return err
 	}
+	defer step("connect total", start)
 	// Finder reaches the drive through the File Provider extension and
 	// the /fp API (PRD 5); there is no mount.
 	e.mu.Lock()
@@ -734,6 +768,8 @@ func (e *Engine) Eject() error {
 
 // eject returns how many uploads were still waiting when it stopped.
 func (e *Engine) eject(wait time.Duration) (int, error) {
+	e.cancelShareJobs() // they read through the drive that is going away
+	e.forgetShareFolder()
 	e.stopFP()
 	e.mu.Lock()
 	st := e.stack

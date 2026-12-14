@@ -44,12 +44,12 @@ struct OnboardingView: View {
             VStack(spacing: 14) {
                 AppLogo(size: 72)
                 ProgressView()
-                Text(model.phase == .starting ? "Starting Sealdrive…" : "Looking for your drive…").foregroundStyle(.secondary)
+                Text(model.phase == .starting ? "Starting Lockling…" : "Looking for your drive…").foregroundStyle(.secondary)
             }
         case .failed(let message):
             VStack(spacing: 14) {
                 AppLogo(size: 72)
-                Text("Sealdrive couldn't start").font(.system(size: 18, weight: .semibold))
+                Text("Lockling couldn't start").font(.system(size: 18, weight: .semibold))
                 Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Try Again") { Task { await model.resume() } }.buttonStyle(.borderedProminent)
@@ -60,7 +60,7 @@ struct OnboardingView: View {
             VStack(spacing: 14) {
                 AppLogo(size: 72)
                 Text("Finish signing in in your browser").font(.system(size: 18, weight: .semibold))
-                Text("Google asks you to let Sealdrive use its own folder in your Drive. Sealdrive can't see your other files.")
+                Text("Google asks you to let Lockling use its own folder in your Drive. Lockling can't see your other files.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ProgressView().padding(.top, 4)
@@ -70,7 +70,7 @@ struct OnboardingView: View {
             CreatePasswordStep()
         case .showRecoveryKey(let key):
             RecoveryKeyView(key: key, title: "Save your recovery key",
-                            subtitle: "It's the only way back into your files if you forget your password. Sealdrive can't reset it for you.") {
+                            subtitle: "It's the only way back into your files if you forget your password. Lockling can't reset it for you.") {
                 Task { await model.finishRecoveryKey() }
             }
         case .unlock:
@@ -94,8 +94,8 @@ private struct TurnOnFinderStep: View {
     var body: some View {
         VStack(spacing: 16) {
             AppLogo(size: 72)
-            Text("Turn on Sealdrive in Finder").font(.system(size: 20, weight: .semibold))
-            Text("macOS asks you to allow Sealdrive once. Open System Settings, find Sealdrive under File Providers, and switch it on.")
+            Text("Turn on Lockling in Finder").font(.system(size: 20, weight: .semibold))
+            Text("macOS asks you to allow Lockling once. Open System Settings, find Lockling under File Providers, and switch it on.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
             Text("Your drive then shows under Locations in Finder's sidebar. Files take no space until you open them.")
@@ -142,7 +142,7 @@ private struct WelcomeStep: View {
     var body: some View {
         VStack(spacing: 16) {
             AppLogo(size: 88)
-            Text("Sealdrive").font(.system(size: 28, weight: .bold))
+            Text("Lockling").font(.system(size: 28, weight: .bold))
             Text("An encrypted drive in Finder, stored in your own Google Drive. Files are locked on this Mac before they upload, so only you can open them.")
                 .multilineTextAlignment(.center).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -261,7 +261,7 @@ private struct CreatePasswordStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             AppLogo(size: 56)
-            Text("Choose a Sealdrive password").font(.system(size: 20, weight: .semibold))
+            Text("Choose a Lockling password").font(.system(size: 20, weight: .semibold))
             Text("You type it once on each new Mac to unlock your files. It locks your key before the key is stored in a hidden folder of your Google Drive, so Google can't read it.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             PasswordFields(password: $password, confirm: $confirm, ready: $ready)
@@ -329,12 +329,12 @@ struct RecoveryKeyView: View {
     }
 
     private var keyText: String {
-        "Sealdrive recovery key\n\n\(key)\n\nKeep this somewhere safe. With your Google account it opens your encrypted files.\n"
+        "Lockling recovery key\n\n\(key)\n\nKeep this somewhere safe. With your Google account it opens your encrypted files.\n"
     }
 
     private func saveToFile() {
         let panel = NSSavePanel()
-        panel.nameFieldStringValue = "Sealdrive Recovery Key.txt"
+        panel.nameFieldStringValue = "Lockling Recovery Key.txt"
         panel.allowedContentTypes = [.plainText]
         if panel.runModal() == .OK, let url = panel.url {
             try? keyText.write(to: url, atomically: true, encoding: .utf8)
@@ -356,10 +356,10 @@ private struct UnlockStep: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             AppLogo(size: 56)
-            Text("Unlock Sealdrive").font(.system(size: 20, weight: .semibold))
-            Text("This Google account already has a Sealdrive. Type its password to open your files on this Mac.")
+            Text("Unlock Lockling").font(.system(size: 20, weight: .semibold))
+            Text("This Google account already has a Lockling. Type its password to open your files on this Mac.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            SecureField("Sealdrive password", text: $password)
+            SecureField("Lockling password", text: $password)
                 .textFieldStyle(.roundedBorder)
                 .onSubmit { unlock() }
             ErrorLine(text: model.message)
@@ -392,7 +392,7 @@ private struct RecoverStep: View {
         VStack(alignment: .leading, spacing: 14) {
             Image(systemName: "key.fill").font(.system(size: 30)).foregroundStyle(Theme.accent)
             Text("Use your recovery key").font(.system(size: 20, weight: .semibold))
-            Text("Type the 32-character key you saved when you set up Sealdrive. Case and dashes don't matter. Then choose a new password.")
+            Text("Type the 32-character key you saved when you set up Lockling. Case and dashes don't matter. Then choose a new password.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $key)
                 .textFieldStyle(.roundedBorder)

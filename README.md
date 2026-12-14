@@ -1,9 +1,11 @@
-# Sealdrive
+# Lockling
+
+_Formerly Sealdrive. Internal names such as the bundle ID, the `sealdrive-engine` binary and the `Sealdrive` folder in Drive keep the old name so existing installs keep working._
 
 **An encrypted drive in Finder, stored in your own Google Drive.** Free and open source (GPL-3.0).
 
 This repository is **ActuallyOpenMount**: a free, open source take on the idea
-behind [OpenMount](https://openmount.space/). Sealdrive has its own name, code,
+behind [OpenMount](https://openmount.space/). Lockling has its own name, code,
 look and wording; it matches OpenMount's features and flow, not its branding.
 
 - Files are encrypted **on your Mac** before they upload. Google only stores
@@ -17,13 +19,13 @@ look and wording; it matches OpenMount's features and flow, not its branding.
 
 ## The flow
 
-1. **Sign in with Google** in the app. Sealdrive asks for app-only access:
+1. **Sign in with Google** in the app. Lockling asks for app-only access:
    the files it makes itself (`drive.file`) and a hidden app folder
    (`drive.appdata`). It never asks for your whole Drive.
 2. **Choose a password.** It locks your key, and the locked copy is kept in
    Drive's hidden app folder so your other Macs can unlock it.
 3. **Save your recovery key** (8 groups of 4 characters). It's shown once.
-4. **Turn on Sealdrive in Finder.** macOS asks once, in System Settings, as
+4. **Turn on Lockling in Finder.** macOS asks once, in System Settings, as
    for any cloud drive. The drive then sits under **Locations** in Finder's
    sidebar. Drag files in, open them like any folder.
 5. **Every day:** the menu bar shows `N items · X on Mac`, upload progress with
@@ -52,7 +54,7 @@ look and wording; it matches OpenMount's features and flow, not its branding.
 
 ### Differences from OpenMount
 
-| | OpenMount | Sealdrive |
+| | OpenMount | Lockling |
 |---|---|---|
 | Storage | Their servers (Backblaze B2) | Your own Google Drive |
 | Price | Paid plans | Free |
@@ -76,7 +78,7 @@ sealdrive-engine (Go, bundled in the app)
   ├─ rclone crypt: encrypts names and contents
   ├─ upload gate: pause / resume, progress
   └─ rclone drive backend → My Drive/Sealdrive/data
-Sealdrive.app (Swift, SwiftUI + AppKit)
+Lockling.app (Swift, SwiftUI + AppKit)
   └─ menu bar, window, onboarding, keychain, Finder location; talks to
      the engine over the same local API
 ```
@@ -99,7 +101,7 @@ You need a Mac with full Xcode, XcodeGen (`brew install xcodegen`) and Go
 ```sh
 cp config/google.env.example config/google.env   # then fill in, see docs/google-setup.md
 scripts/test.sh                                  # engine tests, no Google account needed
-scripts/build-app.sh                             # → build/Sealdrive.app and build/Sealdrive.dmg
+scripts/build-app.sh                             # → build/Lockling.app and build/Lockling.dmg
 ```
 
 `NATIVE=1 scripts/build-app.sh` builds for your Mac's chip only, which is faster.
@@ -134,19 +136,19 @@ local folder in place of Google Drive:
 
 ## Files already in your Google Drive
 
-Sealdrive can't see them, and it doesn't touch them. With app-only access
-Google only shows Sealdrive the files it made itself, and the encrypted drive
+Lockling can't see them, and it doesn't touch them. With app-only access
+Google only shows Lockling the files it made itself, and the encrypted drive
 lives in its own `Sealdrive` folder.
 
 To encrypt a file you already have in Drive:
 
 1. Download it from Google Drive.
-2. Drop it into the Sealdrive drive in Finder (or on the menu bar icon).
+2. Drop it into the Lockling drive in Finder (or on the menu bar icon).
 3. Once it has uploaded, delete the plain copy from Google Drive, and empty
    Drive's bin if you want it gone straight away.
 
 A one-click "import from my Drive" would need full Drive access, which is a
-restricted scope with a much stricter Google review, so Sealdrive doesn't do it.
+restricted scope with a much stricter Google review, so Lockling doesn't do it.
 
 ## Known limits
 
@@ -156,14 +158,14 @@ restricted scope with a much stricter Google review, so Sealdrive doesn't do it.
   location, like any cloud drive's. Sign-out removes them. Use FileVault.
 - **Programs running as you can reach the drive while it's connected**,
   as they can in Finder. See [docs/security.md](docs/security.md).
-- **Files stay in Sealdrive's own Finder location.** Only iCloud can keep
+- **Files stay in Lockling's own Finder location.** Only iCloud can keep
   files in place on the Desktop or in Documents.
 - **Files changed in Google Drive behind your back are refused.** A signed
   list of your files catches swapped and rolled-back files; a drive made
   before this feature is trusted the first time it connects.
 - **Every Mac needs the same Google client.** A build made with another
   Google Cloud project can't see your key or files.
-- Google Docs, Sheets and Slides are skipped; Sealdrive only stores its own
+- Google Docs, Sheets and Slides are skipped; Lockling only stores its own
   encrypted files.
 
 ## Licence

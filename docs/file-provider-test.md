@@ -31,7 +31,7 @@ in `docs/prd-file-provider.md`, section 3:
 
 ```sh
 NATIVE=1 scripts/build-app.sh
-codesign -dv --entitlements - build/Sealdrive.app/Contents/PlugIns/SealdriveFileProvider.appex
+codesign -dv --entitlements - build/Lockling.app/Contents/PlugIns/SealdriveFileProvider.appex
 pluginkit -m -p com.apple.fileprovider-nonui | grep -i sealdrive
 ```
 
@@ -42,8 +42,8 @@ The build must finish, the extension must show its three entitlements, and
 
 1. If an older build is installed and connected, leave it connected and quit
    it. Then open the new build: `~/Sealdrive` should be unmounted and gone.
-2. Sign in, unlock. The "Turn on Sealdrive in Finder" step appears.
-3. Open System Settings from the button, switch Sealdrive on. The app moves
+2. Sign in, unlock. The "Turn on Lockling in Finder" step appears.
+3. Open System Settings from the button, switch Lockling on. The app moves
    on by itself and Finder opens at the drive, listed under Locations.
 
 ## 5. Reading
@@ -76,7 +76,7 @@ The build must finish, the extension must show its three entitlements, and
 3. Versions: restore one; Finder shows the restored content.
 4. Second Mac with the password; recovery key.
 5. Open at login.
-6. Settings → Remove Sealdrive from Finder: it leaves the sidebar; Add to
+6. Settings → Remove Lockling from Finder: it leaves the sidebar; Add to
    Finder brings it back. Sign Out removes it too.
 
 ## 8. Things only a Mac run can settle

@@ -1,5 +1,7 @@
 #!/usr/bin/env bash
-# Builds Sealdrive.app (with its Finder extension) and Sealdrive.dmg on a Mac.
+# Builds Lockling.app (with its Finder extension) and Lockling.dmg on a Mac.
+# ("Sealdrive" is the internal name: Xcode project, target, bundle ID, engine
+# binary and data folders keep it so existing installs keep working.)
 #
 #   scripts/build-app.sh                 universal build (Apple silicon + Intel)
 #   NATIVE=1 scripts/build-app.sh        this Mac's architecture only (faster)
@@ -99,8 +101,8 @@ xcodebuild -project "$ROOT/app/Sealdrive.xcodeproj" -scheme Sealdrive -configura
   CODE_SIGN_IDENTITY="$SIGN_IDENTITY" \
   -quiet build
 
-APP="$OUT/Sealdrive.app"
-cp -R "$OUT/DerivedData/Build/Products/Release/Sealdrive.app" "$APP"
+APP="$OUT/Lockling.app"
+cp -R "$OUT/DerivedData/Build/Products/Release/Lockling.app" "$APP"
 APPEX="$APP/Contents/PlugIns/SealdriveFileProvider.appex"
 if [[ ! -d "$APPEX" ]]; then
   echo "error: the Finder extension is missing from the built app." >&2
@@ -134,11 +136,11 @@ STAGE="$OUT/dmg"
 mkdir -p "$STAGE"
 cp -R "$APP" "$STAGE/"
 ln -s /Applications "$STAGE/Applications"
-hdiutil create -volname "Sealdrive" -srcfolder "$STAGE" -ov -format UDZO "$OUT/Sealdrive.dmg" >/dev/null
+hdiutil create -volname "Lockling" -srcfolder "$STAGE" -ov -format UDZO "$OUT/Lockling.dmg" >/dev/null
 rm -rf "$STAGE" "$ICONSET" "$OUT"/sealdrive-engine-* "$OUT/DerivedData"
 
 echo
 echo "Done:"
 echo "  $APP"
-echo "  $OUT/Sealdrive.dmg"
-echo "After installing, turn Sealdrive on in System Settings > General > Login Items & Extensions > File Providers."
+echo "  $OUT/Lockling.dmg"
+echo "After installing, turn Lockling on in System Settings > General > Login Items & Extensions > File Providers."

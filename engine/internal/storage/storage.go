@@ -186,7 +186,7 @@ func ReadVault(ctx context.Context, base fs.Fs) (*vault.File, error) {
 
 // ErrVaultExists means vault.json is already in Drive and a new one would
 // replace it.
-var ErrVaultExists = errors.New("this Google account already has a Sealdrive key")
+var ErrVaultExists = errors.New("this Google account already has a Lockling key")
 
 // WriteVault writes vault.json. With create set it refuses to replace one
 // that is already there, so setting up never overwrites an existing key.

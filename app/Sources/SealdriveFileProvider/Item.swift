@@ -37,7 +37,7 @@ final class FPItem: NSObject, NSFileProviderItem {
     }
 
     var filename: String {
-        if isRoot { return "Sealdrive" }
+        if isRoot { return "Lockling" }
         if isTrash { return "Trash" }
         return data.name
     }

@@ -45,7 +45,7 @@ enum Keychain {
         if st != errSecItemNotFound { SecItemDelete(q as CFDictionary) }
         var add = q
         attrs.forEach { add[$0.key] = $0.value }
-        add[kSecAttrLabel as String] = "Sealdrive (\(account))"
+        add[kSecAttrLabel as String] = "Lockling (\(account))"
         return SecItemAdd(add as CFDictionary, nil) == errSecSuccess
     }
 

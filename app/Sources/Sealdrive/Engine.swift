@@ -121,7 +121,7 @@ struct EngineError: LocalizedError {
     var errorDescription: String? { message }
 
     static func notRunning() -> EngineError {
-        EngineError(message: "Sealdrive's background engine isn't running.", kind: "notRunning", status: 0)
+        EngineError(message: "Lockling's background engine isn't running.", kind: "notRunning", status: 0)
     }
 }
 

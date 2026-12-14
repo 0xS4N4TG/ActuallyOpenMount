@@ -141,14 +141,14 @@ struct GlassPillButton: View {
     }
 
     private var foregroundColor: Color {
-        if prominent { return .white }
+        if prominent { return Palette.onInk }
         return lightSurface ? Theme.inkDark : Color.white.opacity(0.9)
     }
 
     @ViewBuilder
     private var backgroundFill: some View {
         if prominent {
-            Capsule().fill(hovering ? Theme.accent.opacity(0.9) : Theme.accent)
+            Capsule().fill(hovering ? Palette.ink.opacity(0.9) : Palette.ink)
         } else if lightSurface {
             Capsule().fill(hovering ? Theme.lightCardSubtle : Color.black.opacity(0.06))
         } else {
@@ -210,33 +210,11 @@ struct OnMacPill: View {
     }
 }
 
-// MARK: - Tactile Folder Card (inspired by Apple/OpenMount folder silhouette + paper peeks)
+// MARK: - Folder card
 
-struct FolderBackShape: Shape {
-    func path(in rect: CGRect) -> Path {
-        let r: CGFloat = 14
-        let tabW: CGFloat = min(rect.width * 0.42, 74)
-        let tabH: CGFloat = 14
-        var p = Path()
-        p.move(to: CGPoint(x: 0, y: r))
-        p.addQuadCurve(to: CGPoint(x: r, y: 0), control: CGPoint(x: 0, y: 0))
-        p.addLine(to: CGPoint(x: tabW - 8, y: 0))
-        p.addCurve(
-            to: CGPoint(x: tabW + 10, y: tabH),
-            control1: CGPoint(x: tabW + 2, y: 0),
-            control2: CGPoint(x: tabW, y: tabH)
-        )
-        p.addLine(to: CGPoint(x: rect.width - r, y: tabH))
-        p.addQuadCurve(to: CGPoint(x: rect.width, y: tabH + r), control: CGPoint(x: rect.width, y: tabH))
-        p.addLine(to: CGPoint(x: rect.width, y: rect.height - r))
-        p.addQuadCurve(to: CGPoint(x: rect.width - r, y: rect.height), control: CGPoint(x: rect.width, y: rect.height))
-        p.addLine(to: CGPoint(x: r, y: rect.height))
-        p.addQuadCurve(to: CGPoint(x: 0, y: rect.height - r), control: CGPoint(x: 0, y: rect.height))
-        p.closeSubpath()
-        return p
-    }
-}
-
+/// A folder drawn as a folder: a grey back with its tab, two sheets of
+/// paper peeking out, and a frosted front that fades downward and carries
+/// the name and a monospaced count line ("16 FILES").
 struct TactileFolderCard: View {
     var name: String
     var subtitle: String
@@ -246,114 +224,137 @@ struct TactileFolderCard: View {
     var onOpen: () -> Void = {}
 
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var palette: (top: Color, front: Color) {
-        Theme.folderColors(for: name)
+    private var back: Color { Palette.folderBack(for: name) }
+
+    /// Dark text on the two light backs, light text on the darker ones.
+    private var text: Color {
+        let i = Palette.folderBacks.firstIndex(of: back) ?? 0
+        return i < 2 ? Palette.dark : Palette.light
     }
 
     var body: some View {
-        let cardHeight: CGFloat = compact ? 92 : 112
+        let height: CGFloat = compact ? 128 : 150
+        let tabH = height * 0.12
         ZStack(alignment: .bottom) {
-            // Back folder tab silhouette
-            FolderBackShape()
-                .fill(
-                    LinearGradient(
-                        colors: [palette.top, palette.top.opacity(0.82)],
-                        startPoint: .topLeading,
-                        endPoint: .bottomTrailing
-                    )
-                )
+            FolderTabShape(tabHeightRatio: 0.12, cornerRatio: 0.12)
+                .fill(back)
 
-            // Crisp paper peeks tucked inside the folder pocket
-            HStack(spacing: -14) {
-                paperSheet(rotation: -4, offsetY: hovering ? -4 : 0)
-                paperSheet(rotation: 2.5, offsetY: hovering ? -6 : -1)
+            // Paper sheets tucked inside.
+            ZStack {
+                paper.rotationEffect(.degrees(-1.5)).offset(x: -6, y: hovering && !reduceMotion ? -5 : 0)
+                paper.rotationEffect(.degrees(1.2)).offset(x: 6, y: hovering && !reduceMotion ? -8 : -2)
             }
-            .padding(.bottom, cardHeight * 0.44)
-            .animation(.spring(response: 0.28, dampingFraction: 0.72), value: hovering)
+            .frame(maxHeight: .infinity, alignment: .top)
+            .padding(.top, tabH + 6)
+            .padding(.horizontal, 14)
 
-            // Front pocket
-            VStack(alignment: .leading, spacing: 3) {
-                HStack(alignment: .center, spacing: 6) {
-                    Text(name)
-                        .font(.system(size: compact ? 13 : 14.5, weight: .bold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Spacer(minLength: 4)
+            front
+                .frame(height: height * 0.7)
+                .overlay(alignment: .bottomLeading) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(name)
+                            .font(.system(size: compact ? 15 : 17, weight: .bold))
+                            .tracking(-0.3)
+                            .lineLimit(1)
+                            .truncationMode(.middle)
+                        Text(subtitle.uppercased())
+                            .font(.system(size: 11, weight: .medium, design: .monospaced))
+                            .tracking(1)
+                            .opacity(0.75)
+                            .lineLimit(1)
+                            .contentTransition(.opacity)
+                    }
+                    .foregroundStyle(text)
+                    .padding(.horizontal, 14)
+                    .padding(.bottom, 12)
+                }
+                .overlay(alignment: .topTrailing) {
                     if isOffline {
                         Image(systemName: "arrow.down.circle.fill")
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(.white.opacity(0.92))
-                            .help("Kept offline on this Mac")
-                    } else {
-                        Image(systemName: "ellipsis")
-                            .font(.system(size: 12, weight: .bold))
-                            .foregroundStyle(.white.opacity(0.85))
+                            .font(.system(size: 12))
+                            .foregroundStyle(text.opacity(0.7))
+                            .padding(10)
+                            .help("Kept on this Mac")
                     }
                 }
-                Text(subtitle)
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(.white.opacity(0.82))
-                    .lineLimit(1)
-            }
-            .padding(.horizontal, 13)
-            .padding(.vertical, compact ? 10 : 12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .background(
-                RoundedRectangle(cornerRadius: 13, style: .continuous)
-                    .fill(
-                        LinearGradient(
-                            colors: [palette.front, palette.front.opacity(0.88)],
-                            startPoint: .top,
-                            endPoint: .bottom
-                        )
-                    )
-                    .overlay(
-                        RoundedRectangle(cornerRadius: 13, style: .continuous)
-                            .strokeBorder(Color.white.opacity(0.22), lineWidth: 1)
-                    )
-            )
         }
-        .frame(height: cardHeight)
+        .frame(height: height)
         .overlay(
-            FolderBackShape()
-                .stroke(isSelected ? Color.white : Color.clear, lineWidth: 2)
+            FolderTabShape(tabHeightRatio: 0.12, cornerRatio: 0.12)
+                .stroke(isSelected ? Palette.ink.opacity(0.9) : Color.primary.opacity(0.08),
+                        lineWidth: isSelected ? 2.5 : 0.75)
         )
-        .shadow(color: .black.opacity(hovering ? 0.36 : 0.20), radius: hovering ? 14 : 8, y: hovering ? 6 : 3)
-        .scaleEffect(hovering ? 1.018 : 1.0)
-        .animation(.spring(response: 0.25, dampingFraction: 0.78), value: hovering)
-        .contentShape(Rectangle())
+        .shadow(color: .black.opacity(hovering ? 0.22 : 0.1), radius: hovering ? 12 : 6, y: hovering ? 6 : 3)
+        .scaleEffect(hovering && !reduceMotion ? 1.02 : 1)
+        .animation(Motion.hover(reduceMotion), value: hovering)
+        .animation(.easeOut(duration: 0.15), value: isSelected)
+        .contentShape(FolderTabShape(tabHeightRatio: 0.12, cornerRatio: 0.12))
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) { onOpen() }
+        .accessibilityElement(children: .combine)
+        .accessibilityLabel("\(name), folder, \(subtitle)")
     }
 
-    private func paperSheet(rotation: Double, offsetY: CGFloat) -> some View {
-        RoundedRectangle(cornerRadius: 6, style: .continuous)
-            .fill(Theme.lightCard)
-            .frame(width: compact ? 46 : 56, height: compact ? 28 : 34)
+    private var paper: some View {
+        RoundedRectangle(cornerRadius: 8, style: .continuous)
+            .fill(Palette.light)
             .overlay(
-                VStack(alignment: .leading, spacing: 3) {
-                    Capsule().fill(Color.black.opacity(0.14)).frame(width: 24, height: 2.5)
-                    Capsule().fill(Color.black.opacity(0.09)).frame(width: 34, height: 2.5)
-                }
-                .padding(.top, 7)
-                .padding(.leading, 7),
-                alignment: .topLeading
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .strokeBorder(Color.black.opacity(0.06), lineWidth: 0.75)
             )
-            .shadow(color: .black.opacity(0.12), radius: 3, y: 1)
-            .rotationEffect(.degrees(rotation))
-            .offset(y: offsetY)
+            .frame(height: 40)
+    }
+
+    /// Frosted front: blurs what's behind it, light at the top and fading
+    /// into the folder's own grey at the bottom.
+    @ViewBuilder
+    private var front: some View {
+        let shape = RoundedRectangle(cornerRadius: 16, style: .continuous)
+        let wash = LinearGradient(colors: [Color.white.opacity(0.55), back.opacity(0.55), back.opacity(0.9)],
+                                  startPoint: .top, endPoint: .bottom)
+        let rim = shape.strokeBorder(
+            LinearGradient(colors: [.white.opacity(0.75), .white.opacity(0.05)], startPoint: .top, endPoint: .bottom),
+            lineWidth: 1)
+        if #available(macOS 26.0, *) {
+            shape.fill(wash)
+                .glassEffect(.regular.tint(back.opacity(0.3)), in: shape)
+                .overlay(rim)
+        } else {
+            shape.fill(.ultraThinMaterial)
+                .overlay(shape.fill(wash))
+                .overlay(rim)
+        }
     }
 }
 
-// MARK: - Crisp File Bento Card (Image 6 inspired #F3F5F7 editorial card)
+extension View {
+    /// The light card behind folder and file cards: the system's content
+    /// background, a hairline edge and a very soft shadow. Adapts to dark
+    /// mode; selection is an accent ring.
+    func softCard(selected: Bool, hovering: Bool, cornerRadius: CGFloat = 20) -> some View {
+        let shape = RoundedRectangle(cornerRadius: cornerRadius, style: .continuous)
+        return self
+            .background(shape.fill(Color(nsColor: .controlBackgroundColor)))
+            .overlay(shape.fill(selected ? Palette.selection : Color.clear).allowsHitTesting(false))
+            .overlay(shape.strokeBorder(selected ? Palette.ink.opacity(0.85) : Color.primary.opacity(0.07),
+                                        lineWidth: selected ? 2.5 : 1))
+            .shadow(color: .black.opacity(hovering ? 0.12 : 0.05), radius: hovering ? 14 : 8, y: hovering ? 6 : 2)
+    }
+}
 
+// MARK: - File card
+
+/// A file as a soft card matching the folder cards: a tinted type icon,
+/// the name, and a monospaced type and size line.
 struct FileBentoCard: View {
     var item: FileItem
     var isSelected: Bool
     var onOpen: () -> Void
 
     @State private var hovering = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private var extLabel: String {
         let ext = (item.name as NSString).pathExtension.uppercased()
@@ -361,103 +362,66 @@ struct FileBentoCard: View {
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(alignment: .top, spacing: 8) {
-                Text(item.name)
-                    .font(.system(size: 14, weight: .bold))
-                    .foregroundStyle(Theme.inkDark)
-                    .lineLimit(2)
-                    .truncationMode(.middle)
+        VStack(alignment: .leading, spacing: 16) {
+            HStack(alignment: .top) {
+                Image(systemName: fileIcon(item.name, isDir: false))
+                    .font(.system(size: 19, weight: .semibold))
+                    .foregroundStyle(iconColor)
+                    .frame(width: 46, height: 46)
+                    .background(
+                        RoundedRectangle(cornerRadius: 12, style: .continuous)
+                            .fill(iconColor.opacity(0.14))
+                    )
                 Spacer(minLength: 4)
-                ZStack {
-                    RoundedRectangle(cornerRadius: 9, style: .continuous)
-                        .fill(iconColor.opacity(0.14))
-                        .frame(width: 30, height: 30)
-                    Image(systemName: fileIcon(item.name, isDir: false))
-                        .font(.system(size: 13.5, weight: .semibold))
-                        .foregroundStyle(iconColor)
-                }
-            }
-
-            // Editorial metadata lines (Image 6 card feel)
-            VStack(alignment: .leading, spacing: 3) {
-                Text("Type: \(extLabel) · \(Fmt.bytes(item.size))")
-                    .font(.system(size: 11, weight: .medium))
-                    .foregroundStyle(Theme.inkMuted)
-                HStack(spacing: 5) {
-                    Image(systemName: "lock.fill")
-                        .font(.system(size: 9))
-                        .foregroundStyle(Theme.greenInk)
-                    Text((item.offline ?? false) ? "Kept offline on this Mac" : "AES-256 encrypted · Streams on demand")
-                        .font(.system(size: 10.5))
-                        .foregroundStyle(Theme.inkMuted.opacity(0.85))
-                        .lineLimit(1)
-                }
-            }
-
-            Spacer(minLength: 4)
-
-            HStack(alignment: .center) {
-                Text(dateStamp)
-                    .font(.system(size: 10, weight: .semibold))
-                    .tracking(0.4)
-                    .foregroundStyle(Theme.inkMuted)
-                Spacer()
                 if item.offline ?? false {
-                    Badge(text: "Offline", filled: true, tone: .green, icon: "checkmark")
-                } else {
-                    Image(systemName: "ellipsis")
-                        .font(.system(size: 12, weight: .bold))
-                        .foregroundStyle(Theme.inkMuted.opacity(0.75))
+                    Image(systemName: "arrow.down.circle.fill")
+                        .font(.system(size: 13))
+                        .foregroundStyle(.secondary)
+                        .help("Kept on this Mac")
                 }
+            }
+            Spacer(minLength: 0)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(item.name)
+                    .font(.headline)
+                    .tracking(-0.2)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Text("\(extLabel) · \(Fmt.bytes(item.size))")
+                    .font(.system(size: 10.5, weight: .medium, design: .monospaced))
+                    .tracking(0.6)
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
             }
         }
-        .padding(15)
-        .frame(maxWidth: .infinity, minHeight: 126, alignment: .topLeading)
-        .background(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .fill(isSelected ? Theme.lightCard : Theme.lightCard.opacity(hovering ? 1.0 : 0.96))
-        )
-        .overlay(
-            RoundedRectangle(cornerRadius: 20, style: .continuous)
-                .strokeBorder(isSelected ? Theme.accent : Color.black.opacity(0.06), lineWidth: isSelected ? 2 : 1)
-        )
-        .shadow(color: .black.opacity(hovering ? 0.30 : 0.18), radius: hovering ? 14 : 8, y: hovering ? 6 : 3)
-        .scaleEffect(hovering ? 1.016 : 1.0)
-        .animation(.spring(response: 0.24, dampingFraction: 0.78), value: hovering)
-        .contentShape(Rectangle())
+        .padding(14)
+        .frame(maxWidth: .infinity, minHeight: 116, alignment: .topLeading)
+        .softCard(selected: isSelected, hovering: hovering)
+        .scaleEffect(hovering && !reduceMotion ? 1.02 : 1)
+        .animation(Motion.hover(reduceMotion), value: hovering)
+        .animation(.easeOut(duration: 0.15), value: isSelected)
+        .contentShape(RoundedRectangle(cornerRadius: 20, style: .continuous))
         .onHover { hovering = $0 }
         .onTapGesture(count: 2) { onOpen() }
+        .help(item.modified.map { "Modified \(Fmt.relative($0))" } ?? item.name)
     }
 
-    private var dateStamp: String {
-        guard let d = item.modified else { return "ENCRYPTED" }
-        return d.formatted(.dateTime.weekday(.abbreviated).day().month(.abbreviated).year(.twoDigits)).uppercased()
-    }
-
-    private var iconColor: Color {
-        switch (item.name as NSString).pathExtension.lowercased() {
-        case "mp4", "mov", "mkv", "avi", "m4v", "webm": return Color(red: 0.45, green: 0.36, blue: 0.95)
-        case "jpg", "jpeg", "png", "heic", "gif", "webp": return Color(red: 0.90, green: 0.36, blue: 0.48)
-        case "pdf": return Color(red: 0.88, green: 0.25, blue: 0.25)
-        case "zip", "gz", "tar", "7z", "dmg", "rar": return Color(red: 0.85, green: 0.52, blue: 0.12)
-        case "mp3", "m4a", "wav", "flac": return Color(red: 0.10, green: 0.68, blue: 0.55)
-        default: return Theme.accent
-        }
-    }
+    /// File-type icons stay neutral.
+    private var iconColor: Color { .secondary }
 }
 
 // MARK: - File Picker Helper
 
 @MainActor
-func pickFilesToUpload(model: AppModel) {
+func pickFilesToUpload(model: AppModel, into folder: String = "") {
+    NSApp.activate(ignoringOtherApps: true)
     let panel = NSOpenPanel()
     panel.allowsMultipleSelection = true
     panel.canChooseDirectories = true
     panel.canChooseFiles = true
-    panel.prompt = "Lock & Upload"
-    panel.message = "Choose files or folders to encrypt on this Mac and upload to Sealdrive."
+    panel.prompt = "Add"
+    panel.message = "Choose files or folders to add to Lockling. They're encrypted on this Mac first."
     if panel.runModal() == .OK, !panel.urls.isEmpty {
-        model.handleDrop(panel.urls)
+        model.handleDrop(panel.urls, into: folder)
     }
 }

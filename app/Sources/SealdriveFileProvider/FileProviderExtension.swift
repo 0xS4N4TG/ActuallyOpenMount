@@ -1,3 +1,4 @@
+import AppKit
 import FileProvider
 import Foundation
 import UniformTypeIdentifiers
@@ -5,7 +6,7 @@ import UniformTypeIdentifiers
 /// Sealdrive's Finder extension. It holds no keys and does no crypto: it
 /// turns File Provider calls into requests to sealdrive-engine's /fp API,
 /// which decrypts and encrypts (PRD 5.1).
-final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderPartialContentFetching {
+final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, NSFileProviderPartialContentFetching, NSFileProviderCustomAction {
     let domain: NSFileProviderDomain
     let api: EngineAPI
 
@@ -159,7 +160,7 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
 
     private static func unsupported(_ what: String) -> Error {
         NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError,
-                userInfo: [NSLocalizedDescriptionKey: "Sealdrive can't store \(what)."])
+                userInfo: [NSLocalizedDescriptionKey: "Lockling can't store \(what)."])
     }
 
     /// The template's modification date, when Finder sent one.
@@ -315,6 +316,40 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                 completionHandler(NSFileProviderError(.deletionRejected))
             } catch let e as NSError where e.domain == NSFileProviderErrorDomain && e.code == NSFileProviderError.noSuchItem.rawValue {
                 completionHandler(nil) // already gone
+            } catch {
+                completionHandler(api.finderError(error))
+            }
+        }
+        return progress
+    }
+
+    // MARK: Finder actions
+
+    static let shareAction = NSFileProviderExtensionActionIdentifier("io.github.0xs4n4tg.sealdrive.share")
+
+    /// Copy Sealdrive Link: an expiring link that opens one encrypted copy
+    /// of a file, or of a folder as a zip (see engine/internal/share). The
+    /// engine returns the link at once and makes the copy in the
+    /// background, so the link goes on the clipboard right away.
+    func performAction(identifier actionIdentifier: NSFileProviderExtensionActionIdentifier,
+                       onItemsWithIdentifiers itemIdentifiers: [NSFileProviderItemIdentifier],
+                       completionHandler: @escaping (Error?) -> Void) -> Progress {
+        let progress = Progress(totalUnitCount: 1)
+        guard actionIdentifier == Self.shareAction, let first = itemIdentifiers.first else {
+            completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
+            return progress
+        }
+        let id = FPItem.engineID(first)
+        Task {
+            do {
+                let s = try await api.share(id: id)
+                await MainActor.run {
+                    let pb = NSPasteboard.general
+                    pb.clearContents()
+                    pb.setString(s.url, forType: .string)
+                }
+                progress.completedUnitCount = 1
+                completionHandler(nil)
             } catch {
                 completionHandler(api.finderError(error))
             }

@@ -6,3 +6,4 @@ config/google.env
 .DS_Store
 app/Generated/
 app/Sealdrive.xcodeproj/
+.wrangler/
