@@ -20,7 +20,7 @@ const FAQ: [string, string][] = [
   ],
   [
     "Why does macOS ask me before it opens?",
-    `The app isn't notarized by Apple. Right-click it and choose Open, or use Open Anyway in System Settings → Privacy & Security, or run xattr -dr com.apple.quarantine /Applications/${APP_BUNDLE} in Terminal. You only need one of them, once.`,
+    `The app isn't notarized by Apple. Run xattr -dr com.apple.quarantine /Applications/${APP_BUNDLE} in Terminal, or use Open Anyway in System Settings → Privacy & Security. You only need one of them, once.`,
   ],
   [
     "Can it see the rest of my Drive?",

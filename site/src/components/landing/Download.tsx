@@ -10,8 +10,8 @@ export function Download() {
         <div className="head">
           <h2>Download it, then open it once</h2>
           <p className="lead">
-            {BRAND.name} isn&apos;t notarized by Apple, so macOS asks you to confirm the first time you open it. Pick
-            whichever of the three ways below you like. You only need one, and only once.
+            {BRAND.name} isn&apos;t notarized by Apple, so macOS blocks the first open. One line in Terminal clears
+            that. If you&apos;d rather not use Terminal, System Settings works too. You only need one, and only once.
           </p>
         </div>
 
@@ -38,33 +38,54 @@ export function Download() {
           <ol className="opens">
             <li className="card opt">
               <div className="copy">
-                <span className="num">A</span>
-                <h3>Right-click, then Open</h3>
+                <span className="num">1</span>
+                <h3>One line in Terminal <span className="rec">Recommended</span></h3>
                 <p>
-                  Drag {APP_BUNDLE} to Applications. Control-click (or right-click) it, choose <b>Open</b>, then
-                  <b> Open</b> again in the box that appears.
+                  Drag {APP_BUNDLE} to Applications. Open Terminal (press ⌘ Space, type <b>Terminal</b>), paste this
+                  line and press Return:
+                </p>
+                <CopyCommand command={`xattr -dr com.apple.quarantine /Applications/${APP_BUNDLE}`} />
+                <p style={{ marginTop: 10 }}>
+                  It removes the &ldquo;downloaded from the internet&rdquo; flag macOS put on the app. Nothing else
+                  changes. Now open {BRAND.name} as usual.
                 </p>
               </div>
             </li>
             <li className="card opt">
               <div className="copy">
-                <span className="num">B</span>
-                <h3>Open Anyway in System Settings</h3>
-                <p>Open the app once and let macOS say no. Then go here and press the button next to {BRAND.name}:</p>
+                <span className="num">2</span>
+                <h3>Or use System Settings</h3>
+                <p>
+                  Open the app once and let macOS block it. Then go here, press <b>Open Anyway</b> next to{" "}
+                  {BRAND.name} and confirm with your Mac&apos;s password:
+                </p>
                 <div className="path">
                   <span>System Settings</span>›<span>Privacy &amp; Security</span>›<span>Open Anyway</span>
                 </div>
               </div>
             </li>
-            <li className="card opt">
-              <div className="copy">
-                <span className="num">C</span>
-                <h3>One line in Terminal</h3>
-                <p>This clears the quarantine flag macOS put on the download. Then open the app as usual.</p>
-                <CopyCommand command={`xattr -dr com.apple.quarantine /Applications/${APP_BUNDLE}`} />
-              </div>
-            </li>
           </ol>
+        </div>
+
+        <div className="notz" id="not-notarized">
+          <span className="ic" aria-hidden="true">!</span>
+          <div>
+            <h3>Why macOS warns you: {BRAND.name} isn&apos;t notarized</h3>
+            <p>
+              Notarizing means paying Apple $99 a year for a developer ID and sending each build to Apple for a malware
+              scan. {BRAND.name} is a free side project and hasn&apos;t done that yet, so macOS says it&apos;s from an
+              unidentified developer, or that it can&apos;t check it for malware.
+            </p>
+            <ul>
+              <li>The warning comes from the missing Apple signature. It doesn&apos;t mean anything was found in the app.</li>
+              <li>
+                All of the code is public. You can read it, or{" "}
+                <a className="tlink" href={LINKS.repo} style={{ color: "var(--p-ink)", fontWeight: 500 }}>build the app yourself</a>{" "}
+                instead of downloading it.
+              </li>
+              <li>Only clear the flag for a copy you downloaded from <b>{BRAND.domain}</b> or the GitHub releases page.</li>
+            </ul>
+          </div>
         </div>
 
         <div className="finderon">

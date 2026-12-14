@@ -34,16 +34,18 @@ export function Setup() {
             art="download"
             title="Download and open the app"
             viz={
-              <Win title="Privacy & Security">
-                <div className="mbody" style={{ fontSize: 13 }}>
-                  <p style={{ margin: "0 0 10px", color: "var(--p-muted)" }}>“{APP_BUNDLE}” was blocked to protect your Mac.</p>
-                  <span className="fakebtn" style={{ background: "var(--p-surface)", color: "var(--p-ink)" }}>Open Anyway</span>
+              <Win title="Terminal">
+                <div className="mbody">
+                  <div className="term">
+                    <span className="pr">~ %</span> xattr -dr com.apple.quarantine /Applications/{APP_BUNDLE}
+                  </div>
                 </div>
               </Win>
             }
           >
             <p>
-              The app isn&apos;t notarized, so macOS asks once before the first open. The steps are in{" "}
+              The app isn&apos;t notarized by Apple, so run one line in Terminal before the first open. The full steps,
+              and a no-Terminal way, are in{" "}
               <a className="tlink" href="#download" style={{ color: "var(--p-ink)", fontWeight: 500 }}>Download</a>.
             </p>
           </Card>
