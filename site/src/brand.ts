@@ -11,7 +11,9 @@ export const BRAND = {
 
 export const LINKS = {
   repo: BRAND.repo,
-  download: `${BRAND.repo}/releases/latest`,
+  // Straight to the newest DMG. Every release must attach a file named Lockling.dmg.
+  download: `${BRAND.repo}/releases/latest/download/Lockling.dmg`,
+  releases: `${BRAND.repo}/releases`,
   issues: `${BRAND.repo}/issues`,
   author: "https://x.com/0xS4N4TG",
 } as const;
