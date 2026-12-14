@@ -13,7 +13,7 @@
 #
 # Needs: full Xcode (the Finder extension is an Xcode target), XcodeGen
 # (brew install xcodegen) and Go 1.26+.
-# The app is ad-hoc signed and not notarized. See docs/install.md.
+# The app is ad-hoc signed and not notarized. See the README (Install).
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"

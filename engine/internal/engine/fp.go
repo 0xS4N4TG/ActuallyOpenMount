@@ -19,7 +19,7 @@ import (
 )
 
 // File Provider support: the item store and /fp/* API the Finder
-// extension uses (docs/prd-file-provider.md).
+// extension uses.
 
 // How often other Macs' changes are looked for, and how often the whole
 // drive is listed again as a safety net.

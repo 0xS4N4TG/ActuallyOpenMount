@@ -1,6 +1,0 @@
-build/
-*.xcodeproj/
-Spike/Info.plist
-Spike/Spike.entitlements
-SpikeExtension/Info.plist
-SpikeExtension/SpikeExtension.entitlements

@@ -1,5 +1,5 @@
-// Package fp is the engine side of Sealdrive's File Provider extension
-// (docs/prd-file-provider.md). It gives every file and folder a stable ID,
+// Package fp is the engine side of Sealdrive's File Provider extension.
+// It gives every file and folder a stable ID,
 // keeps a journal of changes the extension can follow with a sync anchor,
 // and serves the /fp/* HTTP API.
 package fp

@@ -142,7 +142,7 @@ Limits:
    An ad-hoc signed File Provider extension works without a paid Apple
    Developer account: it needs no App Group, only the app sandbox, the
    network client right and one read-only file exception (checked on
-   macOS 26, see `docs/prd-file-provider.md`, section 3). Older versions of
+   macOS 26). Older versions of
    this page said otherwise; that was wrong.
 4. **This Mac's keychain holds the master key.** Anyone who can use your
    unlocked Mac account can open the drive. Lock your Mac.
