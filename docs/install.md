@@ -16,6 +16,25 @@ not notarized**. macOS will block it the first time. This is expected.
 You only do this once per build. On macOS 14 and older you can also
 Control-click the app in Finder, choose **Open**, then **Open** again.
 
+## Turn on Sealdrive in Finder
+
+After you sign in and unlock, macOS asks you to allow Sealdrive's Finder
+location once, as it does for every cloud drive:
+
+1. Click **Open System Settings** in Sealdrive.
+2. Go to **General → Login Items & Extensions → File Providers** (on older
+   macOS: **Privacy & Security → Extensions → File Provider**) and switch
+   **Sealdrive** on.
+3. Sealdrive notices by itself and opens Finder at the drive. It's listed
+   under **Locations** in Finder's sidebar.
+
+### Upgrading from a build that used `~/Sealdrive`
+
+Earlier builds showed the drive as a network volume at `~/Sealdrive`. The
+new build takes it down on first launch, removes the empty folder, and asks
+you to turn Sealdrive on in Finder as above. Your files in Drive don't
+change and nothing uploads again. Files you kept on this Mac stay kept.
+
 If you built the app yourself on the same Mac, macOS usually doesn't block it,
 because a local build has no quarantine flag.
 
@@ -30,11 +49,21 @@ xattr -dr com.apple.quarantine /Applications/Sealdrive.app
 
 Building it yourself is safer.
 
-## Building: Xcode or not
+## Building
 
-`scripts/build-app.sh` makes a universal app (Apple silicon and Intel) when
-full Xcode is installed. With only the command line tools it builds for your
-Mac's own chip and says so.
+The app has a Finder extension, so it needs **full Xcode** (the command line
+tools alone can't build extensions) and **XcodeGen**, which makes the Xcode
+project from `app/project.yml`:
+
+```sh
+brew install xcodegen
+scripts/build-app.sh          # universal app and DMG in build/
+NATIVE=1 scripts/build-app.sh # your Mac's chip only, faster
+```
+
+`scripts/build-app.sh --project-only` just writes `app/Sealdrive.xcodeproj`
+so you can open it in Xcode. The build signs the app and its extension
+ad hoc; no Apple account is needed.
 
 ## Keychain prompts
 
@@ -56,9 +85,9 @@ your files open again.
 
 | What | Where |
 |---|---|
-| The drive in Finder | `~/Sealdrive` (change it in Settings → Drive) |
-| Downloaded file cache | `~/Library/Caches/Sealdrive/<vault id>/` (left out of backups, removed on sign-out) |
-| Offline folder list | `~/Library/Application Support/Sealdrive/` |
+| The drive in Finder | Finder sidebar → Locations → Sealdrive (stored under `~/Library/CloudStorage/`) |
+| Files on their way to and from Drive | `~/Library/Caches/Sealdrive/<vault id>/` (left out of backups, removed on sign-out) |
+| Finder item list, engine address for the extension | `~/Library/Application Support/Sealdrive/` |
 | Engine log | `~/Library/Logs/Sealdrive/engine.log` |
 | Google sign-in and key | Login keychain, items named `Sealdrive (...)` |
 | Encrypted files | Google Drive → My Drive → `Sealdrive/data` |
@@ -66,9 +95,12 @@ your files open again.
 
 ## Uninstall
 
-1. Quit Sealdrive from its menu bar icon (it finishes uploads first).
-2. Delete Sealdrive from Applications, then the folders in the table above.
-3. In Keychain Access, delete the items named `Sealdrive (...)`.
-4. To remove the files from Google too, delete the `Sealdrive` folder in My
+1. In Sealdrive, open **Settings → Drive → Remove Sealdrive from Finder**
+   (or Sign Out). Do this before deleting the app, or macOS keeps an empty
+   Sealdrive location in Finder's sidebar.
+2. Quit Sealdrive from its menu bar icon (it finishes uploads first).
+3. Delete Sealdrive from Applications, then the folders in the table above.
+4. In Keychain Access, delete the items named `Sealdrive (...)`.
+5. To remove the files from Google too, delete the `Sealdrive` folder in My
    Drive, and remove Sealdrive under <https://myaccount.google.com/connections>,
    which also deletes the hidden app folder.

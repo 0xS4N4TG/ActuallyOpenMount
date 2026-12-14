@@ -51,7 +51,6 @@ func TestEngineFlow(t *testing.T) {
 		SupportDir: filepath.Join(dir, "support"),
 		CacheDir:   filepath.Join(dir, "cache"),
 		LocalDir:   filepath.Join(dir, "cloud"),
-		NoMount:    true,
 	}
 	e := New(cfg)
 	srv := httptest.NewServer(e.Handler(func() {}))
@@ -168,7 +167,6 @@ func newTestEngine(t *testing.T) (*Engine, client, Config) {
 		SupportDir: filepath.Join(dir, "support"),
 		CacheDir:   filepath.Join(dir, "cache"),
 		LocalDir:   filepath.Join(dir, "cloud"),
-		NoMount:    true,
 	}
 	e := New(cfg)
 	srv := httptest.NewServer(e.Handler(func() {}))

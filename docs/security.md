@@ -24,7 +24,7 @@ This page explains the design and, just as important, its limits.
   damaged or crafted file can't hang the app;
 - the master key locked with your **recovery key**: HKDF-SHA256 (salted with
   your Google account's Drive ID) then AES-256-GCM;
-- a 16-byte key check, so a wrong key is caught before anything is mounted.
+- a 16-byte key check, so a wrong key is caught before the drive connects.
 
 Next to the encrypted data, `Sealdrive/sealdrive.json` holds the vault ID and
 nothing secret. If `vault.json` goes missing or is replaced, the app notices
@@ -116,39 +116,34 @@ Limits:
    Google Drive. Someone with access to your Google account can copy it and
    try to guess the password offline. Argon2id with 256 MiB makes each guess
    slow, but a short or reused password can still fall. Use a long passphrase.
-2. **Opened files are cached unencrypted on this Mac** in
-   `~/Library/Caches/Sealdrive/`. That's how streaming and "kept on this Mac"
-   work. The folder is left out of Time Machine and similar backups, and
-   **Sign Out** deletes it (after uploads finish). **Settings → Drive → Remove
-   Downloaded Copies** deletes it at any time. Turn on **FileVault** so
-   the disk itself is encrypted.
-3. **The Finder link is a local NFS server.** While the drive is connected,
-   the engine serves the decrypted files to the Mac's own NFS client on a
-   random port on 127.0.0.1. NFS has no real login, so Sealdrive checks
-   every connection twice:
-   - it must come from a reserved port (below 1024), as macOS's NFS client
-     does. That shuts out programs that just find the port and connect;
-   - since macOS 10.14 any program can bind a reserved port, so Sealdrive
-     also asks `lsof` which programs hold the other end. The Mac's NFS
-     client is part of the kernel and belongs to no program. If any of your
-     programs holds it, the connection is refused, except Apple's
-     `/sbin/mount_nfs` while Sealdrive itself is mounting the drive.
+2. **Opened files are kept unencrypted on this Mac.** Finder's copies of
+   the files you open live in Sealdrive's Finder location under
+   `~/Library/CloudStorage/`, as with any cloud drive. macOS removes them
+   when the disk runs low, **Settings → Drive → Free Up Space Now** removes
+   them at any time, and **Sign Out** or **Remove Sealdrive from Finder**
+   removes them all. Files on their way to and from Drive are staged in
+   `~/Library/Caches/Sealdrive/` (left out of backups, cleared an hour after
+   use, deleted on sign-out). Turn on **FileVault** so the disk itself is
+   encrypted.
+3. **The Finder link is a File Provider extension.** Finder talks to a
+   small sandboxed extension inside the app. It holds no keys: it asks the
+   engine for files over HTTP on 127.0.0.1, with a random token that
+   changes every time the engine starts. The engine writes the port and
+   token to `~/Library/Application Support/Sealdrive/fp-endpoint.json`,
+   readable only by you; the extension may read that one folder and nothing
+   else of yours. There is no network file server any more, so other
+   accounts on this Mac can't connect to the drive.
 
-   What remains: `lsof` without admin rights only sees your own programs,
-   so a program run by **another account** on this Mac, or by an admin, is
-   not caught by the second check. The drive's files are 0700/0600 so other
-   accounts can't read them through Finder. A program running as you can
-   already read the drive at its folder (macOS asks before an app reads a
-   network volume), so the check stops it from going around that prompt.
-   If `lsof` can't run, only the reserved-port check applies, and the
-   engine log says so. Eject the drive when you don't need it.
+   What remains: a program running as you can read that file and ask the
+   engine for files, just as it could open them in Finder. macOS asks
+   before an app reads another app's cloud folder, but the token file has
+   no such prompt. Lock your Mac and don't run software you don't trust.
 
-   Apple's FSKit and File Provider avoid the network listener entirely, but
-   both need entitlements that only a paid Apple Developer account can sign:
-   FSKit needs `com.apple.developer.fskit.fsmodule`, which a free account's
-   profile can't carry, and a File Provider extension needs an App Group,
-   which macOS 15 ties to a Team ID that ad-hoc signed apps don't have.
-   So an unsigned build stays on NFS.
+   An ad-hoc signed File Provider extension works without a paid Apple
+   Developer account: it needs no App Group, only the app sandbox, the
+   network client right and one read-only file exception (checked on
+   macOS 26, see `docs/prd-file-provider.md`, section 3). Older versions of
+   this page said otherwise; that was wrong.
 4. **This Mac's keychain holds the master key.** Anyone who can use your
    unlocked Mac account can open the drive. Lock your Mac.
 5. **Unsigned builds.** The app isn't notarized by Apple. Build it yourself

@@ -75,6 +75,19 @@ read-only temporary exception.
 Group and therefore a Team ID. That is wrong for macOS 26 and is corrected
 in phase 5.
 
+### Phase 0 results
+
+Written down after the run on a Mac (`spikes/fp-phase0`, steps in
+`docs/file-provider-test.md`). Item store: **bbolt** (pure Go, chosen without
+the run; one file per vault).
+
+| Check | macOS 13 | 14 | 15 | 26 |
+|---|---|---|---|---|
+| 1. QuickTime plays a 500 MB file before it is fully fetched | | | | |
+| 2. Extension streams a new file to a local HTTP server | | | | |
+| 3. How Keep Downloaded reaches the extension | | | | |
+| 4. App sees the domain turn on (`userEnabled`, notification) | | | | |
+
 Not yet verified (each gets a check in phase 0): partial content fetching
 for streaming, how the extension hands uploaded file contents to the engine,
 the "Keep Downloaded" API surface, and detecting the consent state from the

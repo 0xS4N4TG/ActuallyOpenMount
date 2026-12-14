@@ -23,8 +23,9 @@ look and wording; it matches OpenMount's features and flow, not its branding.
 2. **Choose a password.** It locks your key, and the locked copy is kept in
    Drive's hidden app folder so your other Macs can unlock it.
 3. **Save your recovery key** (8 groups of 4 characters). It's shown once.
-4. **The drive appears in Finder** at `~/Sealdrive`. Drag files in, open them
-   like any folder.
+4. **Turn on Sealdrive in Finder.** macOS asks once, in System Settings, as
+   for any cloud drive. The drive then sits under **Locations** in Finder's
+   sidebar. Drag files in, open them like any folder.
 5. **Every day:** the menu bar shows `N items · X on Mac`, upload progress with
    pause and time left, and a drop target. ⌃⌥O opens quick search from
    anywhere. The window has Drive, Files, Offline, Recently Deleted and
@@ -36,14 +37,14 @@ look and wording; it matches OpenMount's features and flow, not its branding.
 
 | Feature | Status |
 |---|---|
-| Encrypted drive in Finder, encrypted names | Built (rclone crypt) |
-| Zero bytes on disk until opened | Built (patched NFS server reports real cached size) |
-| Streaming of big files | Built (sparse cache, partial reads) |
+| Encrypted drive in Finder, encrypted names | Built (File Provider location, rclone crypt) |
+| Zero bytes on disk until opened | Built (native File Provider placeholders) |
+| Streaming of big files | Built (File Provider partial fetching, range reads) |
 | Upload in background, pause and resume, time left | Built |
 | Drop files on the menu bar icon | Built |
-| Recently Deleted, restore for 30 days | Built (Google Drive's bin) |
+| Recently Deleted, restore for 30 days | Built (Google Drive's bin, also in Finder's Trash) |
 | Versions: restore or save a copy | Built (Google Drive revisions) |
-| Offline folders ("Kept on this Mac") | Built, best effort (see below) |
+| Offline folders ("Kept on this Mac") | Built (the same as Finder's Keep Downloaded) |
 | Quick search ⌃⌥O | Built |
 | Second Mac with password, recovery key | Built |
 | Open at login | Built |
@@ -64,30 +65,36 @@ look and wording; it matches OpenMount's features and flow, not its branding.
 
 ```
 Finder
-  │  NFSv3 on 127.0.0.1 (no kernel extension, no macFUSE)
+  │  File Provider (no kernel extension, no macFUSE, no network volume)
+  ▼
+SealdriveFileProvider.appex (sandboxed, holds no keys)
+  │  /fp API on 127.0.0.1, random token per engine start
   ▼
 sealdrive-engine (Go, bundled in the app)
-  ├─ rclone VFS: full cache, sparse reads, write-back after 5 s
+  ├─ item store: stable IDs, change journal for Finder
+  ├─ rclone VFS: staging cache, range reads, write-back after 5 s
   ├─ rclone crypt: encrypts names and contents
   ├─ upload gate: pause / resume, progress
   └─ rclone drive backend → My Drive/Sealdrive/data
 Sealdrive.app (Swift, SwiftUI + AppKit)
-  └─ menu bar, window, onboarding, keychain; talks to the engine over a
-     local HTTP API protected by a random token
+  └─ menu bar, window, onboarding, keychain, Finder location; talks to
+     the engine over the same local API
 ```
 
 - `engine/` – Go module. `internal/vault` (keys, password and recovery
-  locks), `internal/storage` (rclone stack), `internal/mount` (NFS server and
-  `mount_nfs`), `internal/gate` (upload pause), `internal/cloud` (Drive bin,
-  versions, account), `internal/auth` (Google sign-in with PKCE),
-  `internal/engine` (control API).
-- `app/` – Swift package for the Mac app (macOS 13+).
+  locks), `internal/storage` (rclone stack), `internal/fp` (item store and
+  the /fp API for the Finder extension), `internal/gate` (upload pause),
+  `internal/cloud` (Drive bin, versions, account), `internal/auth` (Google
+  sign-in with PKCE), `internal/engine` (control API).
+- `app/` – the Mac app and its Finder extension (macOS 13+), built from
+  `app/project.yml` with XcodeGen.
 - `docs/` – [Google setup](docs/google-setup.md), [install an unsigned
   build](docs/install.md), [security design and limits](docs/security.md).
 
 ## Build it
 
-You need a Mac with Xcode (or its command line tools) and Go 1.26 or newer.
+You need a Mac with full Xcode, XcodeGen (`brew install xcodegen`) and Go
+1.26 or newer.
 
 ```sh
 cp config/google.env.example config/google.env   # then fill in, see docs/google-setup.md
@@ -108,22 +115,22 @@ local folder in place of Google Drive:
 - zero bytes cached before a read, a 4 KiB read in the middle of a file
   fetches only part of it, full reads match;
 - upload pause holds uploads until resume;
-- the control API end to end: list, search, offline pins, delete, eject;
+- the control API end to end: list, search, offline pins, delete, disconnect;
+- the Finder (/fp) API: stable IDs, paging, change journal, range reads,
+  version checks, conflicted copies, rename, move, bin, pins, path lookup;
 - swapped, rolled-back and deleted files are refused, a forged or older
   signed list stops the connect, two "Macs" writing at once, crash recovery;
-- password scoring (zxcvbn) and the Argon2id cost measurement;
-- the NFS peer check, against a real connection held by another process.
+- password scoring (zxcvbn) and the Argon2id cost measurement.
 
 **Not tested yet** (needs a Mac and a real Google account):
 
-- the Swift app has not been compiled; expect small fixes on first build;
+- the File Provider rewrite (app and extension) has not been compiled yet;
+  expect small fixes on first build;
 - real Google sign-in and Drive uploads, the Drive bin and versions;
-- the Finder mount on macOS: mounting into `~/Sealdrive` as a normal user,
-  how Finder shows it in the sidebar, Get Info showing "Zero bytes on disk";
-- Open at login for an ad-hoc signed app;
-- on macOS, that `lsof` finds no program behind the kernel's NFS connection
-  (if the mount is refused, set `SEALDRIVE_NFS_NO_PEER_CHECK=1` for the
-  engine and report it).
+- the Finder location: turning it on, streaming, Keep Downloaded, saving,
+  renaming and conflicts from Finder (the checklist is in
+  [docs/file-provider-test.md](docs/file-provider-test.md));
+- Open at login for an ad-hoc signed app.
 
 ## Files already in your Google Drive
 
@@ -143,18 +150,14 @@ restricted scope with a much stricter Google review, so Sealdrive doesn't do it.
 
 ## Known limits
 
-- **Offline folders** are kept by reading pinned files into the cache and
-  re-checking every 20 minutes. If the cache size limit is reached, pinned
-  files can still be cleared. Raise the limit in Settings if you pin a lot.
 - **Folder structure is visible to Google**, though names aren't. See
   [docs/security.md](docs/security.md).
-- **Opened files are cached unencrypted** under `~/Library/Caches/Sealdrive`.
-  They're kept out of backups and deleted on sign-out. Use FileVault.
-- **Other programs on your Mac can reach the drive while it's connected.**
-  The Finder link is a local NFS server. Sealdrive only accepts the Mac's own
-  NFS client (a reserved port, and no program of yours holding the
-  connection), but a program run by another account or an admin can get past
-  that. See [docs/security.md](docs/security.md).
+- **Opened files are kept unencrypted on this Mac**, in the Finder
+  location, like any cloud drive's. Sign-out removes them. Use FileVault.
+- **Programs running as you can reach the drive while it's connected**,
+  as they can in Finder. See [docs/security.md](docs/security.md).
+- **Files stay in Sealdrive's own Finder location.** Only iCloud can keep
+  files in place on the Desktop or in Documents.
 - **Files changed in Google Drive behind your back are refused.** A signed
   list of your files catches swapped and rolled-back files; a drive made
   before this feature is trusted the first time it connects.

@@ -1,6 +1,6 @@
 // Package storage builds Sealdrive's rclone stack:
 //
-//	Finder -> NFS -> rclone VFS (full cache) -> crypt -> gate -> Google Drive
+//	Finder -> File Provider extension -> /fp API -> rclone VFS (staging cache) -> crypt -> gate -> Google Drive
 //
 // In Drive, encrypted files live in "Sealdrive/data" in My Drive, and
 // vault.json (the sealed master key) lives in the hidden app data folder.

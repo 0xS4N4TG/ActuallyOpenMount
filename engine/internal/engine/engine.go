@@ -23,7 +23,6 @@ import (
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fp"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/gate"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
-	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/mount"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/storage"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	"github.com/rclone/rclone/fs"
@@ -40,10 +39,9 @@ type Config struct {
 	APIToken     string `json:"apiToken"`   // bearer token for the control API
 	TopFolder    string `json:"topFolder"`  // folder in My Drive, default "Sealdrive"
 
-	// Development only: keep "the cloud" in a local folder and skip the
-	// OS mount. Never set by the app.
+	// Development only: keep "the cloud" in a local folder. Never set by
+	// the app.
 	LocalDir string `json:"localDir,omitempty"`
-	NoMount  bool   `json:"noMount,omitempty"`
 }
 
 // Engine holds the session state.
@@ -60,7 +58,6 @@ type Engine struct {
 	vf       *vault.File
 	flow     *auth.Flow
 	stack    *storage.Stack
-	mnt      *mount.Mount
 	lastErr  string
 	// trashIDs are the IDs the last Recently Deleted listing showed;
 	// restore and delete-forever only accept those.
@@ -223,7 +220,7 @@ func (e *Engine) SignOut() error {
 }
 
 // ErrStillConnected means a step needs the drive ejected first.
-var ErrStillConnected = errors.New("eject the drive first")
+var ErrStillConnected = errors.New("disconnect Sealdrive first")
 
 // ClearCache deletes the decrypted copies kept on this Mac. The drive must
 // be ejected, so nothing is open or waiting to upload. Offline folders stay
@@ -560,7 +557,6 @@ func (e *Engine) NewRecoveryKey(ctx context.Context, masterKey string) (string, 
 // ConnectOptions are the app's drive settings.
 type ConnectOptions struct {
 	MasterKey    string `json:"masterKey"`
-	MountPoint   string `json:"mountPoint"`
 	CacheMaxSize string `json:"cacheMaxSize"` // staging space, e.g. "2G"; "" = 2G
 }
 
@@ -607,30 +603,10 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	if err != nil {
 		return err
 	}
-	mount.SetUsedFunc(func(n vfs.Node) uint64 { return st.CachedBytes(n.Path()) })
-	mnt, err := mount.Serve(context.Background(), st.VFS)
-	if err != nil {
-		st.Close(0)
-		return err
-	}
-	// The File Provider extension shows the drive in Finder now; the NFS
-	// mount only runs when a mount point is asked for.
-	if !e.cfg.NoMount && o.MountPoint != "" {
-		point, err := mount.CheckPoint(o.MountPoint)
-		if err != nil {
-			_ = mnt.Close()
-			st.Close(0)
-			return badRequest{err}
-		}
-		o.MountPoint = point
-		if err := mnt.MountAt(o.MountPoint); err != nil {
-			_ = mnt.Close()
-			st.Close(0)
-			return err
-		}
-	}
+	// Finder reaches the drive through the File Provider extension and
+	// the /fp API (PRD 5); there is no mount.
 	e.mu.Lock()
-	e.stack, e.mnt, e.lastErr = st, mnt, ""
+	e.stack, e.lastErr = st, ""
 	e.man, e.checkState, e.checkErr = man, "checking", ""
 	e.mu.Unlock()
 	man.Run()
@@ -750,7 +726,7 @@ func (e *Engine) TrustCurrentFiles(ctx context.Context, masterKey string) error 
 	return err
 }
 
-// Eject unmounts and closes the drive, letting uploads finish first.
+// Eject disconnects the drive, letting uploads finish first.
 func (e *Engine) Eject() error {
 	_, err := e.eject(2 * time.Minute)
 	return err
@@ -760,13 +736,10 @@ func (e *Engine) Eject() error {
 func (e *Engine) eject(wait time.Duration) (int, error) {
 	e.stopFP()
 	e.mu.Lock()
-	st, mnt := e.stack, e.mnt
-	e.stack, e.mnt = nil, nil
+	st := e.stack
+	e.stack = nil
 	e.mu.Unlock()
 	var err error
-	if mnt != nil {
-		err = mnt.Close()
-	}
 	left := 0
 	if st != nil {
 		e.ctl.SetPaused(false)
@@ -810,8 +783,6 @@ type Status struct {
 	HasVault       bool           `json:"hasVault"`
 	VaultID        string         `json:"vaultId,omitempty"`
 	Connected      bool           `json:"connected"`
-	Mounted        bool           `json:"mounted"`
-	MountPoint     string         `json:"mountPoint,omitempty"`
 	Paused         bool           `json:"paused"`
 	Uploads        []UploadView   `json:"uploads"`
 	PendingUploads int            `json:"pendingUploads"`
@@ -833,7 +804,7 @@ func (e *Engine) Status() Status {
 	if e.vf != nil {
 		s.HasVault, s.VaultID = true, e.vf.VaultID
 	}
-	st, mnt, man := e.stack, e.mnt, e.man
+	st, man := e.stack, e.man
 	checking, checkErr := e.checkState == "checking", e.checkErr
 	if e.fpStore != nil {
 		s.FPAnchor = e.fpStore.Anchor()
@@ -864,9 +835,6 @@ func (e *Engine) Status() Status {
 			s.UploadBytes += size
 			s.UploadDone += min(u.Done, size)
 		}
-	}
-	if mnt != nil {
-		s.Mounted, s.MountPoint = mnt.Mounted(), mnt.Point
 	}
 	return s
 }
