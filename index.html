@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Sealdrive: an encrypted drive in your own Google Drive</title>
+<meta name="description" content="Sealdrive is a free, open source Mac app that puts an encrypted drive in Finder, stored in your own Google Drive.">
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><img src="favicon.png" alt="">Sealdrive</a>
+    <nav>
+      <a href="privacy.html">Privacy</a>
+      <a href="https://github.com/0xS4N4TG/ActuallyOpenMount">GitHub</a>
+    </nav>
+  </header>
+
+  <main>
+    <div class="hero">
+      <img src="icon.png" alt="Sealdrive app icon">
+      <h1>An encrypted drive in Finder, stored in your own Google&nbsp;Drive.</h1>
+      <p class="lede">Sealdrive encrypts your files on your Mac before they upload. Google only ever stores scrambled data. Free and open source.</p>
+      <div class="actions">
+        <a class="btn" href="https://github.com/0xS4N4TG/ActuallyOpenMount/releases">Download for Mac</a>
+        <a class="btn ghost" href="https://github.com/0xS4N4TG/ActuallyOpenMount">Source code</a>
+      </div>
+    </div>
+
+    <section>
+      <h2>What it does</h2>
+      <ul class="points">
+        <li><strong>Encrypted on your Mac.</strong> File contents and file names are encrypted before anything leaves your computer.</li>
+        <li><strong>A drive in Finder.</strong> Your files show up at <code>~/Sealdrive</code>. Drag files in and open them like any folder.</li>
+        <li><strong>Zero bytes until you open a file.</strong> Big files stream: only the part you use is downloaded.</li>
+        <li><strong>Your own storage.</strong> Files live in your own Google Drive, so there's no plan to buy.</li>
+        <li><strong>All your Macs.</strong> Unlock the same drive on another Mac with your password. A recovery key gets you back in if you forget it.</li>
+        <li><strong>Recently Deleted and versions.</strong> Restore deleted files for 30 days and go back to earlier versions.</li>
+      </ul>
+    </section>
+
+    <section>
+      <h2>What Sealdrive asks Google for</h2>
+      <p>Sealdrive asks for app-only access to your Google Drive. It never asks for your whole Drive.</p>
+      <div class="table-wrap">
+        <table>
+          <tr><th>Permission</th><th>Why</th></tr>
+          <tr><td><code>drive.file</code></td><td>Create and read the encrypted files that Sealdrive makes in a <code>Sealdrive</code> folder. Sealdrive can't see any other file in your Drive.</td></tr>
+          <tr><td><code>drive.appdata</code></td><td>Keep your password-locked key in Drive's hidden app folder, so your other Macs can unlock the drive.</td></tr>
+        </table>
+      </div>
+      <p class="note">Read the full <a href="privacy.html">privacy policy</a>.</p>
+    </section>
+
+    <section>
+      <h2>How to start</h2>
+      <ol class="steps">
+        <li>Open Sealdrive and sign in with Google.</li>
+        <li>Choose a password. It locks your encryption key.</li>
+        <li>Save your recovery key. It's shown once.</li>
+        <li>The drive appears in Finder. Drag files in.</li>
+      </ol>
+    </section>
+  </main>
+
+  <footer>
+    <a href="privacy.html">Privacy policy</a>
+    <a href="https://github.com/0xS4N4TG/ActuallyOpenMount">GitHub</a>
+    <a href="https://github.com/0xS4N4TG/ActuallyOpenMount/issues">Contact</a>
+    <p>Sealdrive is free and open source under the GPL-3.0 license.</p>
+  </footer>
+</div>
+</body>
+</html>

@@ -1,0 +1,79 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Privacy policy · Sealdrive</title>
+<meta name="description" content="How Sealdrive handles your data and your Google account.">
+<link rel="icon" href="favicon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<div class="wrap">
+  <header class="top">
+    <a class="brand" href="./"><img src="favicon.png" alt="">Sealdrive</a>
+    <nav>
+      <a href="./">Home</a>
+      <a href="https://github.com/0xS4N4TG/ActuallyOpenMount">GitHub</a>
+    </nav>
+  </header>
+
+  <main class="doc">
+    <h1>Privacy policy</h1>
+    <p class="note">Last updated 14 December 2026</p>
+
+    <p>Sealdrive is a Mac app that keeps an encrypted drive in your own Google Drive. This page explains what data Sealdrive uses, where it goes and who can see it.</p>
+    <p><strong>In short:</strong> Sealdrive has no servers. It doesn't collect, sell or share your data. Your files are encrypted on your Mac and stored in your own Google Drive, and nobody else, including the developer, can read them.</p>
+
+    <h3>Data from your Google account</h3>
+    <p>When you sign in with Google, Sealdrive asks for two permissions:</p>
+    <ul>
+      <li><code>https://www.googleapis.com/auth/drive.file</code>: to create, read, update, move to the bin and restore the encrypted files that Sealdrive itself makes in the <code>Sealdrive</code> folder of your Drive, and to list and restore their earlier versions. Sealdrive can't see files it didn't create.</li>
+      <li><code>https://www.googleapis.com/auth/drive.appdata</code>: to keep one file, <code>vault.json</code>, in Drive's hidden app folder. It holds your encryption key, locked with your password and with your recovery key.</li>
+    </ul>
+    <p>Sealdrive also reads basic account details that Google returns with these permissions: your name, email address, Drive account ID and storage usage. It uses them only on your Mac, to show which account is signed in and how much space is free, and to tie your recovery key to your account.</p>
+
+    <h3>How the data is used</h3>
+    <p>Sealdrive uses Google data only to store, show, sync and restore your own encrypted files. It doesn't use Google data for advertising, doesn't use it to train AI or machine learning models, and doesn't let anyone read it.</p>
+
+    <h3>Where the data goes</h3>
+    <ul>
+      <li>Your Mac talks directly to Google's servers (<code>googleapis.com</code>). Sealdrive has no servers of its own, so nothing passes through the developer.</li>
+      <li>File contents and file names are encrypted on your Mac before upload. Google stores only encrypted data.</li>
+      <li>Your sign-in token and encryption key are kept in your Mac's login keychain.</li>
+      <li>Sealdrive has no analytics, tracking, ads or crash reporting.</li>
+    </ul>
+
+    <h3>What Google can still see</h3>
+    <p>Google can't see your file contents or names. It can see how many encrypted files you have, their approximate sizes, when they change, and that you use Sealdrive. Google's own <a href="https://policies.google.com/privacy">privacy policy</a> covers the data Google stores.</p>
+
+    <h3>Sharing</h3>
+    <p>Sealdrive doesn't share, sell or transfer your data to anyone.</p>
+
+    <h3>Keeping and deleting your data</h3>
+    <p>Your data stays in your own Google Drive until you delete it. To remove everything:</p>
+    <ul>
+      <li>delete the <code>Sealdrive</code> folder from your Google Drive;</li>
+      <li>remove Sealdrive's hidden app data in Google Drive under Settings → Manage apps → Sealdrive → Delete hidden app data;</li>
+      <li>remove Sealdrive's access at <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>;</li>
+      <li>delete the app from your Mac.</li>
+    </ul>
+
+    <h3>Google API Services User Data Policy</h3>
+    <p>Sealdrive's use and transfer to any other app of information received from Google APIs will adhere to the <a href="https://developers.google.com/terms/api-services-user-data-policy">Google API Services User Data Policy</a>, including the Limited Use requirements.</p>
+
+    <h3>Changes</h3>
+    <p>If this policy changes, the new version will be posted on this page with a new date.</p>
+
+    <h3>Contact</h3>
+    <p>Questions about privacy: open an issue at <a href="https://github.com/0xS4N4TG/ActuallyOpenMount/issues">github.com/0xS4N4TG/ActuallyOpenMount/issues</a>.</p>
+  </main>
+
+  <footer>
+    <a href="./">Home</a>
+    <a href="https://github.com/0xS4N4TG/ActuallyOpenMount">GitHub</a>
+    <p>Sealdrive is free and open source under the GPL-3.0 license.</p>
+  </footer>
+</div>
+</body>
+</html>
