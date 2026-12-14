@@ -2,18 +2,21 @@
 
 import { useCallback, useEffect, useRef, useState } from "react";
 import {
+  CopyReader,
+  LEGACY_MESSAGE,
+  LegacyError,
   STREAM_FROM,
   b64url,
   explain,
+  fetchCopy,
   fetchHalf,
   human,
-  openCopy,
-  readBody,
-  readHead,
   xor,
 } from "@/lib/share";
+import { registerSaver, startSaver, type Saver, type SaverEvent } from "@/lib/saver";
 
-// File System Access API, not in lib.dom yet.
+// File System Access API, not in lib.dom yet. Used only where the service
+// worker can't be (and the browser has it: Chromium).
 interface SaveHandle {
   createWritable(): Promise<{
     write(data: Uint8Array): Promise<void>;
@@ -23,6 +26,10 @@ interface SaveHandle {
 }
 type SavePicker = (opts: { suggestedName: string }) => Promise<SaveHandle>;
 
+// Without a streaming way to save, a download is held in memory. Past this it
+// would likely crash the tab, so say so instead.
+const MEMORY_LIMIT = 2 * 1024 * 1024 * 1024;
+
 interface View {
   title: string;
   meta: string;
@@ -31,7 +38,7 @@ interface View {
   goHidden: boolean;
   goDisabled: boolean;
   retry: boolean;
-  escrow: boolean; // a v2 link: half of the key is held by the expiry service
+  escrow: boolean; // a link whose key is half held by the expiry service
   onGo: (() => void) | null;
 }
 
@@ -51,6 +58,7 @@ export default function ShareClient() {
   const [v, setV] = useState<View>(OPENING);
   const barRef = useRef<HTMLElement>(null);
   const runRef = useRef(0);
+  const saverRef = useRef<Saver | null>(null);
 
   const main = useCallback(async () => {
     const run = ++runRef.current;
@@ -81,40 +89,43 @@ export default function ShareClient() {
         onGo: null,
       });
 
+    saverRef.current?.abort();
+    saverRef.current = null;
     bar(0);
     setV(OPENING);
 
     // The link lives in the #fragment, which is read here, on the client only.
-    //   v2: driveID.shareID.A   (A is half of the key; the expiry service holds the other half)
-    //   v1: driveID.key         (links made before the expiry service, or while it was unreachable)
+    //   driveID.shareID.A   (A is half of the key; the expiry service holds the other half)
+    // A two-part fragment (driveID.key) is from before the expiry service.
     const frag = location.hash.slice(1);
     const parts = frag.split(".");
-    const incomplete = "This link is incomplete. Ask for the full link, including the part after “#”.";
-    if (!frag || parts.length < 2) return fail(incomplete);
+    if (!frag || parts.length < 2)
+      return fail("This link is incomplete. Ask for the full link, including the part after “#”.");
+    if (parts.length === 2) return fail(LEGACY_MESSAGE);
     if (parts.length > 3) return fail("This link is damaged.");
-    const fileId = parts[0];
-    const shareId = parts.length === 3 ? parts[1] : null;
+    const [fileId, shareId] = parts;
     let key: Uint8Array | null;
     try {
-      key = b64url(parts[parts.length - 1]);
+      key = b64url(parts[2]);
     } catch {
       key = null;
     }
-    if (
-      !key ||
-      key.length !== 32 ||
-      !/^[A-Za-z0-9_-]+$/.test(fileId) ||
-      (shareId !== null && !/^[0-9a-f]{32}$/.test(shareId))
-    )
+    if (!key || key.length !== 32 || !/^[A-Za-z0-9_-]+$/.test(fileId) || !/^[0-9a-f]{32}$/.test(shareId))
       return fail("This link is damaged.");
 
-    set({ escrow: shareId !== null });
+    set({ escrow: true, title: "Checking this link…", meta: "Checking that this link is still valid." });
 
-    // v2: the expiry service decides whether the link still works. It hands
-    // out its half of the key only until the expiry time.
-    if (shareId !== null) {
-      set({ title: "Checking this link…", meta: "Checking that this link is still valid." });
-      const h = await fetchHalf(shareId);
+    // The expiry service decides whether the link still works: it hands out
+    // its half of the key only until the expiry time. The copy's download
+    // starts at the same time; it is dropped if the service says no.
+    const copyP = fetchCopy(fileId);
+    const dropCopy = () =>
+      void copyP.then((c) => {
+        if (c.kind === "ok") void c.body.cancel().catch(() => {});
+      });
+    const h = await fetchHalf(shareId);
+    if (h.kind !== "ok") {
+      dropCopy();
       if (h.kind === "expired")
         return set({
           title: "This link has expired.",
@@ -135,75 +146,171 @@ export default function ShareClient() {
           retry: false,
           onGo: null,
         });
-      if (h.kind === "network" || h.kind === "error")
-        return set({
-          title: "Can't check this link",
-          meta:
-            h.kind === "network"
-              ? "Couldn't reach the service that checks whether this link is still valid. Check your connection and try again."
-              : "The service that checks this link returned an error (" + h.status + "). Try again in a moment.",
-          err: true,
-          bar: false,
-          goHidden: true,
-          retry: true,
-          onGo: null,
-        });
-      key = xor(key, h.half);
-      set({ title: OPENING.title, meta: OPENING.meta });
-    }
-
-    const opened = await openCopy(fileId, bar);
-    if (opened.kind === "notReady") return notReady();
-    if (opened.kind === "error") return fail(opened.message);
-    const src = opened.src;
-    set({ bar: true });
-    try {
-      const h = await readHead(src, key);
-      const meta = h.meta;
-      set({ title: meta.name });
-      const unknown = h.stream; // a folder as a zip: the length isn't known up front
-      const kind = unknown ? "Folder, as a zip" : human(meta.size);
-      const picker = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
-
-      // Big (or unsized) downloads go straight to a file the person picks,
-      // where the browser allows it, so they never sit in memory.
-      if (typeof picker === "function" && (unknown || meta.size >= STREAM_FROM)) {
-        src.cancel(); // only the header was needed; the real read starts on click
-        set({
-          bar: false,
-          meta: kind + " · ready to save",
-          goDisabled: false,
-          onGo: () => void saveToDisk(fileId, key!, meta.name, kind),
-        });
-        return;
-      }
-
-      // Otherwise decrypt it all in memory, then offer it.
-      set({ meta: kind + " · decrypting…" });
-      const parts: Uint8Array[] = [];
-      await readBody(src, h, (p) => {
-        parts.push(p);
-      });
-      const blob = new Blob(parts as BlobPart[]);
-      set({
+      return set({
+        title: "Can't check this link",
+        meta:
+          h.kind === "network"
+            ? "Couldn't reach the service that checks whether this link is still valid. Check your connection and try again."
+            : "The service that checks this link returned an error (" + h.status + "). Try again in a moment.",
+        err: true,
         bar: false,
-        meta: (unknown ? human(parts.reduce((n, p) => n + p.length, 0)) : kind) + " · decrypted and checked",
-        goDisabled: false,
-        onGo: () => {
-          const a = document.createElement("a");
-          a.href = URL.createObjectURL(blob);
-          a.download = meta.name;
-          a.click();
-          setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        goHidden: true,
+        retry: true,
+        onGo: null,
+      });
+    }
+    const fullKey = xor(key, h.half);
+    set({ title: OPENING.title, meta: OPENING.meta });
+
+    const copy = await copyP;
+    if (copy.kind === "notReady") return notReady();
+    if (copy.kind === "error") return fail(copy.message);
+    let reader: CopyReader;
+    let got = 0;
+    try {
+      reader = await CopyReader.open(copy.body, fullKey, {
+        onRead: (n) => {
+          got += n;
+          if (copy.total) bar(Math.min(100, (got / copy.total) * 100));
         },
       });
+    } catch (e) {
+      return fail(explain(e));
+    }
+    const meta = reader.meta;
+    set({ title: meta.name, bar: true });
+    const unknown = meta.stream; // a folder as a zip: the length isn't known up front
+    const kind = unknown ? "Folder, as a zip" : human(meta.size);
+
+    if (unknown || meta.size >= STREAM_FROM) {
+      reader.cancel(); // only the header was needed; the real read starts on click
+      set({ bar: false, meta: kind + " · getting ready…" });
+      const reg = await registerSaver();
+      if (!live()) return;
+      const picker = (window as unknown as { showSaveFilePicker?: SavePicker }).showSaveFilePicker;
+      if (reg) {
+        // Main path, in every browser: a service worker decrypts and streams
+        // the file into the browser's own download manager.
+        set({
+          meta: kind + " · ready to save",
+          goDisabled: false,
+          onGo: () => void saveWithWorker(reg, fileId, fullKey, meta.name, kind),
+        });
+      } else if (typeof picker === "function") {
+        set({
+          meta: kind + " · ready to save",
+          goDisabled: false,
+          onGo: () => void saveToDisk(fileId, fullKey, meta.name, kind),
+        });
+      } else if (!unknown && meta.size >= MEMORY_LIMIT) {
+        fail(
+          "This browser can't save a file this large here. Private windows in some browsers turn off what's needed. " +
+            "Open the link in a normal window, or in another browser.",
+        );
+      } else {
+        // Nothing streams: fetch it again and decrypt it in memory.
+        set({ meta: kind + " · decrypting…", bar: true });
+        bar(0);
+        got = 0;
+        const again = await fetchCopy(fileId);
+        if (again.kind === "notReady") return notReady();
+        if (again.kind === "error") return fail(again.message);
+        try {
+          const r2 = await CopyReader.open(again.body, fullKey, {
+            onRead: (n) => {
+              got += n;
+              if (again.total) bar(Math.min(100, (got / again.total) * 100));
+            },
+          });
+          await inMemory(r2, meta.name, kind, unknown);
+        } catch (e) {
+          fail(explain(e));
+        }
+      }
+      return;
+    }
+
+    // Small files: decrypt it all in memory, then offer it.
+    set({ meta: kind + " · decrypting…" });
+    try {
+      await inMemory(reader, meta.name, kind, unknown);
     } catch (e) {
       fail(explain(e));
     }
 
-    // Streams the decrypted file to disk: ask where first (this needs the
-    // click), then download, decrypt and write chunk by chunk. Nothing is kept
-    // in memory beyond one chunk, and a failed download leaves no partial file.
+    async function inMemory(r: CopyReader, name: string, kind: string, unknown: boolean) {
+      const out: Uint8Array[] = [];
+      for (let c; (c = await r.next()) !== null; ) {
+        if (c.length) out.push(c);
+        if (!unknown) bar(Math.min(100, (r.delivered / Math.max(1, r.meta.size)) * 100));
+      }
+      const blob = new Blob(out as BlobPart[], { type: "application/octet-stream" });
+      set({
+        bar: false,
+        meta: (unknown ? human(r.delivered) : kind) + " · decrypted and checked",
+        goDisabled: false,
+        onGo: () => {
+          const a = document.createElement("a");
+          a.href = URL.createObjectURL(blob);
+          a.download = name;
+          a.click();
+          setTimeout(() => URL.revokeObjectURL(a.href), 60000);
+        },
+      });
+    }
+
+    // The service worker fetches, decrypts and streams the file to the
+    // browser's download manager. This page only starts it and shows progress.
+    async function saveWithWorker(
+      reg: ServiceWorkerRegistration,
+      fileId: string,
+      key: Uint8Array,
+      name: string,
+      kind: string,
+    ) {
+      set({ goDisabled: true, bar: true, meta: kind + " · starting…" });
+      bar(0);
+      const total = unknown ? 0 : meta.size;
+      const onEvent = (e: SaverEvent) => {
+        if (!live()) return;
+        if (e.type === "error") console.warn("download stopped:", e.kind, e.message ?? "");
+        if (e.type === "started") set({ meta: kind + " · saving…" });
+        else if (e.type === "progress") {
+          set({ meta: kind + " · saving… " + human(e.bytes) });
+          if (total) bar(Math.min(100, (e.bytes / total) * 100));
+        } else if (e.type === "done")
+          set({
+            bar: false,
+            meta: human(e.bytes) + " · decrypted, checked and sent to your downloads",
+            goDisabled: false,
+          });
+        else if (e.type === "cancelled") set({ bar: false, meta: kind + " · cancelled", goDisabled: false });
+        else if (e.kind === "notReady") notReady();
+        else if (e.kind === "legacy") fail(LEGACY_MESSAGE);
+        else if (e.kind === "network") fail(e.message ?? "The download failed. Check your connection and try again.");
+        else
+          fail(
+            (e.kind === "short"
+              ? "The download was cut short. Reload to try again."
+              : "This file failed its integrity check, or the key in the link is wrong.") +
+              " The download was stopped, so your browser will show it as failed.",
+          );
+      };
+      try {
+        saverRef.current = await startSaver(reg, { fileId, key, name }, onEvent);
+      } catch {
+        set({
+          goDisabled: false,
+          err: true,
+          bar: false,
+          meta: "Couldn't start the download. Reload the page and try again.",
+        });
+      }
+    }
+
+    // Fallback where there is no service worker but there is a file picker
+    // (Chromium): ask where first (this needs the click), then download,
+    // decrypt and write chunk by chunk. A failed download leaves no partial file.
     async function saveToDisk(fileId: string, key: Uint8Array, name: string, kind: string) {
       const pick = (window as unknown as { showSaveFilePicker: SavePicker }).showSaveFilePicker;
       let handle: SaveHandle;
@@ -215,9 +322,11 @@ export default function ShareClient() {
       set({ goDisabled: true, bar: true, meta: kind + " · saving…" });
       bar(0);
       let w: Awaited<ReturnType<SaveHandle["createWritable"]>> | undefined;
+      let r: CopyReader | undefined;
       try {
         w = await handle.createWritable();
-        const o = await openCopy(fileId, bar);
+        let read = 0;
+        const o = await fetchCopy(fileId);
         if (o.kind === "notReady") {
           await w.abort();
           return notReady();
@@ -226,17 +335,20 @@ export default function ShareClient() {
           await w.abort();
           return fail(o.message);
         }
-        const h = await readHead(o.src, key);
-        let written = 0;
-        const writer = w;
-        await readBody(o.src, h, async (p) => {
-          await writer.write(p);
-          written += p.length;
-          set({ meta: kind + " · saving… " + human(written) });
+        r = await CopyReader.open(o.body, key, {
+          onRead: (n) => {
+            read += n;
+            if (o.total) bar(Math.min(100, (read / o.total) * 100));
+          },
         });
+        for (let c; (c = await r.next()) !== null; ) {
+          await w.write(c);
+          set({ meta: kind + " · saving… " + human(r.delivered) });
+        }
         await w.close();
-        set({ bar: false, meta: human(written) + " · saved, decrypted and checked", goDisabled: false });
+        set({ bar: false, meta: human(r.delivered) + " · saved, decrypted and checked", goDisabled: false });
       } catch (e) {
+        r?.cancel();
         try {
           if (w) await w.abort();
         } catch {}
@@ -249,6 +361,7 @@ export default function ShareClient() {
     void main();
     return () => {
       runRef.current++;
+      saverRef.current?.abort();
     };
   }, [main]);
 

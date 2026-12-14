@@ -11,12 +11,12 @@ struct OnboardingView: View {
             content
                 .frame(maxWidth: 460)
                 .padding(28)
-                .darkBentoCard(cornerRadius: 22)
+                .cleanCard(radius: 14)
                 .padding(.horizontal, 28)
             Spacer(minLength: 20)
             if let a = model.account, showsAccount {
                 HStack(spacing: 6) {
-                    Text("Signed in as \(a.email)").foregroundStyle(Color.white.opacity(0.55))
+                    Text("Signed in as \(a.email)").foregroundStyle(.secondary)
                     Button("Use another account") { Task { await model.signOut() } }
                         .buttonStyle(TextLinkStyle())
                 }
@@ -25,8 +25,7 @@ struct OnboardingView: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(Theme.canvas)
-        .preferredColorScheme(.dark)
+        .background(Surface.window.ignoresSafeArea())
     }
 
     private var showsAccount: Bool {
@@ -117,7 +116,7 @@ struct FinderStatusLine: View {
         HStack(spacing: 6) {
             switch model.finder.state {
             case .on:
-                Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                Image(systemName: "checkmark.circle").foregroundStyle(.primary)
                 Text("On in Finder")
             case .off:
                 ProgressView().controlSize(.small)
@@ -126,7 +125,7 @@ struct FinderStatusLine: View {
                 Image(systemName: "circle.dashed").foregroundStyle(.secondary)
                 Text("Not in Finder")
             case .failed(let m):
-                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+                Image(systemName: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
                 Text(m).fixedSize(horizontal: false, vertical: true)
             }
         }
@@ -195,9 +194,9 @@ struct PasswordFields: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 8) {
             SecureField("Password (at least \(Self.minLength) characters)", text: $password)
-                .textFieldStyle(.roundedBorder)
+                .cleanField()
             SecureField("Type it again", text: $confirm)
-                .textFieldStyle(.roundedBorder)
+                .cleanField()
             HStack(alignment: .top, spacing: 6) {
                 strengthBar.padding(.top, 5)
                 Text(hint).font(.system(size: 11)).foregroundStyle(.secondary)
@@ -299,10 +298,11 @@ struct RecoveryKeyView: View {
                 ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
                     Text(g)
                         .font(.system(size: 16, weight: .bold, design: .monospaced))
-                        .foregroundStyle(Theme.inkDark)
+                        .foregroundStyle(.primary)
                         .frame(maxWidth: .infinity)
                         .padding(.vertical, 9)
-                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.lightCard))
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Surface.wash))
+                        .overlay(RoundedRectangle(cornerRadius: 9, style: .continuous).strokeBorder(Surface.line, lineWidth: 1))
                 }
             }
             .textSelection(.enabled)
@@ -316,7 +316,12 @@ struct RecoveryKeyView: View {
             }
             Callout(systemImage: "exclamationmark.triangle.fill", title: "Keep it somewhere safe, not only on this Mac",
                     text: "A password manager or paper in a safe place both work. If you lose your password and this key, nobody can open your files.")
-            Toggle("I've saved my recovery key", isOn: $saved)
+            HStack(spacing: 8) {
+                CheckBox(checked: saved) { saved.toggle() }
+                Text("I've saved my recovery key")
+            }
+            .contentShape(Rectangle())
+            .onTapGesture { saved.toggle() }
             HStack {
                 Spacer()
                 Button("Continue", action: onDone)
@@ -359,7 +364,7 @@ private struct UnlockStep: View {
             Text("This Google account already has a Lockling. Type its password to open your files on this Mac.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             SecureField("Lockling password", text: $password)
-                .textFieldStyle(.roundedBorder)
+                .cleanField()
                 .onSubmit { unlock() }
             ErrorLine(text: model.message)
             HStack {
@@ -394,7 +399,7 @@ private struct RecoverStep: View {
             Text("Type the 32-character key you saved when you set up Lockling. Case and dashes don't matter. Then choose a new password.")
                 .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             TextField("XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX-XXXX", text: $key)
-                .textFieldStyle(.roundedBorder)
+                .cleanField()
                 .font(.system(size: 14, design: .monospaced))
             PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             ErrorLine(text: model.message)

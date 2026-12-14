@@ -6,8 +6,6 @@ import SwiftUI
 enum SealdriveMain {
     @MainActor
     static func main() {
-        // Graphite accent for this app, before AppKit reads the defaults.
-        AppAccent.install()
         let app = NSApplication.shared
         let delegate = AppDelegate()
         app.delegate = delegate
@@ -26,6 +24,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private var hotKey: HotKey?
     private let dropTarget = StatusDropTarget()
     private var iconObserver: Task<Void, Never>?
+    private let shareHUD = ShareHUDPanel()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         // Only one Sealdrive may run. Two copies start two engines that
@@ -34,9 +33,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         let me = NSRunningApplication.current
         if let other = NSRunningApplication.runningApplications(withBundleIdentifier: Bundle.main.bundleIdentifier ?? "")
             .first(where: { $0.processIdentifier != me.processIdentifier && !$0.isTerminated }) {
-            other.activate()
+            // Quit quietly. Never activate the running copy: a second launch
+            // from a build, a test or a script must not take focus.
             NSApp.terminate(nil)
             return
+        }
+        NeutralTextSelection.install()
+        ShareLinks.shared.startObserving(model: model)
+        ShareLinks.shared.onEvent = { [weak self] kind in self?.showShareHUD(kind) }
+        shareHUD.onClick = { [weak self] in
+            self?.shareHUD.dismiss()
+            self?.showPopover()
         }
         setUpMenuBar()
         setUpMainMenu()
@@ -83,7 +90,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     private func setUpMenuBar() {
         statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
         if let button = statusItem.button {
-            button.image = Self.icon("externaldrive.fill.badge.checkmark")
+            button.image = MenuIcon.image(.normal)
             button.action = #selector(togglePopover(_:))
             button.target = self
             button.toolTip = "Lockling"
@@ -113,29 +120,31 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         popover.animates = true
     }
 
-    private static func icon(_ name: String) -> NSImage? {
-        let img = NSImage(systemSymbolName: name, accessibilityDescription: "Lockling")
-        img?.isTemplate = true
-        return img
-    }
+    private var iconState: MenuIcon.State?
 
     private func updateIcon() {
         let s = model.status
-        let name: String
+        let state: MenuIcon.State
         if model.phase != .ready || !s.connected {
-            name = "externaldrive"
+            state = .offline
         } else if s.paused && s.isUploading {
-            name = "pause.circle"
+            state = .paused
         } else if s.isUploading {
-            name = "arrow.up.circle"
+            state = .uploading
         } else {
-            name = "externaldrive.fill.badge.checkmark"
+            state = .normal
         }
-        if statusItem.button?.image?.accessibilityDescription != name {
-            let img = NSImage(systemSymbolName: name, accessibilityDescription: name)
-            img?.isTemplate = true
-            statusItem.button?.image = img
+        if iconState != state {
+            iconState = state
+            statusItem.button?.image = MenuIcon.image(state)
         }
+    }
+
+    /// The small card under the menu bar icon after Copy Lockling Link.
+    private func showShareHUD(_ kind: ShareHUD.Kind) {
+        guard let button = statusItem.button, let w = button.window else { return }
+        let frame = w.convertToScreen(button.convert(button.bounds, to: nil))
+        shareHUD.present(kind, under: frame)
     }
 
     @objc private func togglePopover(_ sender: Any?) {
@@ -204,6 +213,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             w.minSize = NSSize(width: 780, height: 520)
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             w.toolbarStyle = .unified
+            w.backgroundColor = Surface.nsWindow
             w.isReleasedWhenClosed = false
             w.setFrameAutosaveName("SealdriveMain")
             w.center()

@@ -143,8 +143,11 @@ func TestShareLinkRoundTripAndRevoke(t *testing.T) {
 	if bytes.Contains(enc, []byte("report final")) {
 		t.Fatal("file name visible in the share copy")
 	}
-	if !bytes.HasPrefix(enc, []byte(share.Magic)) {
-		t.Fatal("a file share should keep the SDSHARE1 format")
+	if !bytes.HasPrefix(enc, []byte("SDSHARE3")) {
+		t.Fatal("a file share should be in the SDSHARE3 format")
+	}
+	if int64(len(enc)) != share.EncryptedSize("report final.pdf", int64(len(data))) {
+		t.Fatalf("copy is %d bytes, EncryptedSize says %d", len(enc), share.EncryptedSize("report final.pdf", int64(len(data))))
 	}
 	var out bytes.Buffer
 	m, err := share.Decrypt(&out, bytes.NewReader(enc), &key)
@@ -171,7 +174,7 @@ func TestShareLinkRoundTripAndRevoke(t *testing.T) {
 	}
 }
 
-// A folder is shared as one zip, streamed in the SDSHARE2 format.
+// A folder is shared as one zip, streamed in SDSHARE3 with no size in its meta.
 func TestShareFolderAsZip(t *testing.T) {
 	_, c, cfg := connectTest(t)
 
@@ -218,12 +221,12 @@ func TestShareFolderAsZip(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if !bytes.HasPrefix(enc, []byte(share.MagicStream)) {
-		t.Fatal("a folder share should be an SDSHARE2 stream")
+	if !bytes.HasPrefix(enc, []byte(share.Magic)) {
+		t.Fatal("a folder share should be an SDSHARE3 copy")
 	}
 	var zipped bytes.Buffer
 	m, err := share.Decrypt(&zipped, bytes.NewReader(enc), &key)
-	if err != nil || m.Name != "Trip.zip" || m.Size != int64(zipped.Len()) || m.Size != got.Size {
+	if err != nil || m.Name != "Trip.zip" || !m.Stream || m.Mime != "application/zip" || m.Size != int64(zipped.Len()) || m.Size != got.Size {
 		t.Fatalf("decrypt: %v %+v (got %d bytes, list says %d)", err, m, zipped.Len(), got.Size)
 	}
 	zr, err := zip.NewReader(bytes.NewReader(zipped.Bytes()), int64(zipped.Len()))

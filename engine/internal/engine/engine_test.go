@@ -258,6 +258,13 @@ func TestTrashOnlyListedIDsAndSignOutClearsCache(t *testing.T) {
 			t.Fatalf("%s with unlisted id: %d", p, code)
 		}
 	}
+	// Many at once: 200, with the unlisted one reported as failed.
+	var batch struct {
+		Failed []DeleteFailure `json:"failed"`
+	}
+	if code := c.do("POST", "/trash/delete", map[string]any{"ids": []string{"some-drive-file-id"}}, &batch); code != 200 || len(batch.Failed) != 1 || batch.Failed[0].Path != "some-drive-file-id" {
+		t.Fatalf("/trash/delete with ids: %d %+v", code, batch)
+	}
 	cache := filepath.Join(cfg.CacheDir, keys.VaultID)
 	if _, err := os.Stat(cache); err != nil {
 		t.Fatalf("no cache after connect: %v", err)

@@ -16,7 +16,7 @@ struct SettingsTab: View {
             VStack(alignment: .leading, spacing: 18) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text("Settings")
-                        .font(.system(size: 20, weight: .bold))
+                        .font(.system(size: 22, weight: .semibold))
                         .foregroundStyle(.primary)
                     Text("Manage your Google Drive account, encryption keys, and Finder integration.")
                         .font(.system(size: 12))
@@ -27,17 +27,17 @@ struct SettingsTab: View {
                 settingsCard(title: "Account") {
                     settingsRow("Google account", value: model.account?.email ?? "—")
                     if let a = model.account, !a.name.isEmpty {
-                        Divider()
+                        Hairline()
                         settingsRow("Name", value: a.name)
                     }
                     if let a = model.account {
-                        Divider()
+                        Hairline()
                         settingsRow(
                             "Google Drive used",
                             value: a.limitBytes > 0 ? "\(Fmt.bytes(a.usageBytes)) of \(Fmt.bytes(a.limitBytes))" : Fmt.bytes(a.usageBytes)
                         )
                     }
-                    Divider()
+                    Hairline()
                     HStack {
                         Spacer()
                         GlassPillButton(title: "Sign Out…", icon: "rectangle.portrait.and.arrow.right") {
@@ -60,7 +60,7 @@ struct SettingsTab: View {
                         Spacer()
                         GlassPillButton(title: "Change Password…") { showPassword = true }
                     }
-                    Divider()
+                    Hairline()
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Recovery key").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
@@ -98,7 +98,7 @@ struct SettingsTab: View {
                             .disabled(model.working || !model.status.connected)
                         }
                     }
-                    Divider()
+                    Hairline()
                     HStack {
                         VStack(alignment: .leading, spacing: 2) {
                             Text("Space on this Mac").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
@@ -111,7 +111,7 @@ struct SettingsTab: View {
                         }
                         .disabled(model.working || model.finder.state != .on)
                     }
-                    Divider()
+                    Hairline()
                     HStack {
                         Spacer()
                         Button("Remove Lockling from Finder…", role: .destructive) { confirmRemove = true }
@@ -131,9 +131,9 @@ struct SettingsTab: View {
                             .foregroundStyle(.primary)
                     }
                     .toggleStyle(.switch)
-                    Divider()
+                    Hairline()
                     settingsRow("Quick search shortcut", value: "⌃⌥O")
-                    Divider()
+                    Hairline()
                     HStack {
                         Text("Diagnostics").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
                         Spacer()
@@ -149,7 +149,7 @@ struct SettingsTab: View {
                     footer: "Lockling encrypts your files on this Mac with rclone's crypt format and stores them in your own Google Drive."
                 ) {
                     settingsRow("Version", value: AppConfig.version)
-                    Divider()
+                    Hairline()
                     settingsRow("Licence", value: "GPL-3.0, free and open source")
                 }
 
@@ -171,6 +171,7 @@ struct SettingsTab: View {
             }
             .padding(24)
             .frame(width: 520)
+            .background(Surface.card)
             .tint(Palette.accent)
             }
         .alert("Make a new recovery key?", isPresented: $confirmNewKey) {
@@ -205,17 +206,15 @@ struct SettingsTab: View {
         @ViewBuilder content: () -> Content
     ) -> some View {
         VStack(alignment: .leading, spacing: 8) {
-            Text(title.uppercased())
-                .font(.system(size: 10.5, weight: .bold))
-                .tracking(0.6)
-                .foregroundStyle(.secondary)
+            Text(title)
+                .font(.system(size: 13, weight: .semibold))
                 .padding(.leading, 4)
-            VStack(alignment: .leading, spacing: 11) {
+            VStack(alignment: .leading, spacing: 12) {
                 content()
             }
             .padding(16)
             .frame(maxWidth: .infinity, alignment: .leading)
-            .darkBentoCard(cornerRadius: 16)
+            .cleanCard(radius: 14)
 
             if let footer {
                 Text(footer)
@@ -291,6 +290,7 @@ struct ChangePasswordSheet: View {
         }
         .padding(22)
         .frame(width: 430)
+        .background(Surface.card)
         .tint(Palette.accent)
     }
 }

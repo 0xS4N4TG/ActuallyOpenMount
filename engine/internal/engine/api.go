@@ -182,10 +182,19 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		}
 		return m{}, e.RestoreDeleted(r.Context(), in.ID)
 	})
+	// One ID ({id}) answers with an error if it fails. Many ({ids})
+	// answer 200 with the ones that failed.
 	post("/trash/delete", func(r *http.Request) (any, error) {
-		var in struct{ ID string }
+		var in struct {
+			ID  string
+			IDs []string
+		}
 		if err := decode(r, &in); err != nil {
 			return nil, err
+		}
+		if in.IDs != nil {
+			failed, err := e.DeleteForeverMany(r.Context(), in.IDs)
+			return m{"failed": failed}, err
 		}
 		return m{}, e.DeleteForever(r.Context(), in.ID)
 	})

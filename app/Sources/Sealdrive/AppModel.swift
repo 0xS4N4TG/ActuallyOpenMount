@@ -458,6 +458,17 @@ final class AppModel: ObservableObject {
         let _: Empty = try await engine.post("/trash/delete", ["id": id])
     }
 
+    /// Deletes several items from Recently Deleted for good, in one
+    /// request. Returns the IDs that failed with their error.
+    func deleteForever(_ ids: [String]) async -> [(id: String, error: Error)] {
+        do {
+            let r: BatchResult = try await engine.post("/trash/delete", ["ids": ids])
+            return (r.failed ?? []).map { ($0.path, EngineError(message: $0.error, kind: "error", status: 0)) }
+        } catch {
+            return ids.map { ($0, error) }
+        }
+    }
+
     func versions(_ path: String) async throws -> [FileVersion] {
         try await engine.list("/versions", query: ["path": path])
     }

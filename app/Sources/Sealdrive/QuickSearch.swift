@@ -122,8 +122,8 @@ final class QuickSearchPanel: NSPanel {
     }
 }
 
-/// One rounded-square Liquid Glass panel: the search field, a divider, the
-/// results, and a hint line. Semantic colours, so it follows light and dark.
+/// One clean card, like the site's "Quick search" mockup: a search box,
+/// the results as plain rows with hairlines between, and a hint line.
 struct QuickSearchView: View {
     @ObservedObject var vm: QuickSearchModel
     @FocusState private var focused: Bool
@@ -134,11 +134,12 @@ struct QuickSearchView: View {
         VStack(spacing: 0) {
             HStack(spacing: 12) {
                 Image(systemName: "magnifyingglass")
-                    .font(.system(size: 17, weight: .medium))
+                    .font(.system(size: 16, weight: .regular))
                     .foregroundStyle(.secondary)
-                TextField("Search Lockling", text: $vm.query)
+                TextField("Search your drive", text: $vm.query)
                     .textFieldStyle(.plain)
-                    .font(.system(size: 18))
+                    .noFocusRing()
+                    .font(.system(size: 17))
                     .focused($focused)
                 if !vm.query.isEmpty {
                     Button {
@@ -152,16 +153,19 @@ struct QuickSearchView: View {
                     .accessibilityLabel("Clear search")
                 }
             }
-            .padding(.horizontal, 18)
-            .padding(.vertical, 15)
-
-            Divider()
+            .padding(.horizontal, 14)
+            .padding(.vertical, 11)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Surface.wash))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Surface.line, lineWidth: 1))
+            .padding(.horizontal, 12)
+            .padding(.top, 12)
+            .padding(.bottom, 8)
 
             Group {
                 if vm.results.isEmpty {
                     VStack(spacing: 8) {
                         Image(systemName: "lock.doc")
-                            .font(.system(size: 24))
+                            .font(.system(size: 24, weight: .light))
                             .foregroundStyle(.secondary)
                         Text(vm.note ?? "Type to search everything in Lockling.")
                             .font(.callout)
@@ -173,14 +177,18 @@ struct QuickSearchView: View {
                 } else {
                     ScrollViewReader { proxy in
                         ScrollView {
-                            VStack(spacing: 2) {
+                            VStack(spacing: 0) {
                                 ForEach(Array(vm.results.enumerated()), id: \.element.id) { i, item in
                                     row(item, selected: i == vm.selected)
                                         .id(i)
                                         .onTapGesture { vm.selected = i; vm.openSelected() }
+                                    if i < vm.results.count - 1 {
+                                        Hairline().padding(.leading, 50).padding(.trailing, 14)
+                                    }
                                 }
                             }
-                            .padding(8)
+                            .padding(.horizontal, 6)
+                            .padding(.bottom, 6)
                         }
                         .scrollIndicators(.never)
                         .onChange(of: vm.selected) { i in proxy.scrollTo(i) }
@@ -191,7 +199,7 @@ struct QuickSearchView: View {
             .frame(maxHeight: .infinity)
             .animation(.easeOut(duration: 0.15), value: vm.results.isEmpty)
 
-            Divider()
+            Hairline()
 
             HStack(spacing: 14) {
                 Text("↑↓ move")
@@ -206,8 +214,8 @@ struct QuickSearchView: View {
             .padding(.vertical, 9)
         }
         .frame(width: QuickSearchPanel.size.width, height: QuickSearchPanel.size.height)
-        .liquidGlassSurface(cornerRadius: 22)
-        .clipShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .cleanCard(radius: 14)
         .tint(Palette.accent)
         .onAppear { focused = true }
     }
@@ -215,17 +223,16 @@ struct QuickSearchView: View {
     private func row(_ item: FileItem, selected: Bool) -> some View {
         HStack(spacing: 12) {
             Image(systemName: fileIcon(item.name, isDir: item.isDir))
-                .font(.system(size: 15))
-                .foregroundStyle(.secondary)
-                .frame(width: 30, height: 30)
-                .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Color.primary.opacity(0.06)))
+                .font(.system(size: 17, weight: item.isDir ? .regular : .light))
+                .foregroundStyle(item.isDir ? Surface.folder : Color.secondary)
+                .frame(width: 26)
             VStack(alignment: .leading, spacing: 1) {
                 Text(item.name)
-                    .font(.system(size: 13.5, weight: .semibold))
+                    .font(.system(size: 14))
                     .lineLimit(1)
                     .truncationMode(.middle)
                 Text(folder(of: item.path))
-                    .font(.caption)
+                    .font(.system(size: 12))
                     .foregroundStyle(.secondary)
                     .lineLimit(1)
                     .truncationMode(.head)
@@ -233,25 +240,25 @@ struct QuickSearchView: View {
             Spacer()
             if selected {
                 Text(item.isDir ? "Show in Finder" : "Open")
-                    .font(.caption.weight(.medium))
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
             } else if !item.isDir {
                 Text(Fmt.bytes(item.size))
-                    .font(.caption)
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
             }
         }
         .padding(.horizontal, 10)
-        .padding(.vertical, 6)
+        .padding(.vertical, 8)
         .background {
             if selected {
-                RoundedRectangle(cornerRadius: 11, style: .continuous)
-                    .fill(Palette.selection)
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(Surface.selection)
                     .matchedGeometryEffect(id: "selection", in: highlight)
             }
         }
-        .animation(reduceMotion ? nil : .spring(response: 0.25, dampingFraction: 0.9), value: selected)
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: selected)
         .contentShape(Rectangle())
     }
 

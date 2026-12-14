@@ -3,10 +3,9 @@ import UniformTypeIdentifiers
 
 // MARK: - Upload progress
 
-/// Upload progress as one thick pill: a solid #F3F5F7 fill with fine
-/// diagonal lines, the percentage and file name drawn twice (dark over the
-/// fill, light over the track, each masked to its part), a soft fizz of
-/// bubbles at the fill's edge, and an optional pause button at the end.
+/// Upload progress: a line with the percentage, "Uploading" and the file
+/// name, and under it a 9 pt bar, ink on a grey track, with an
+/// optional pause button at the end of the line.
 ///
 /// The engine has no per-file cancel, so there is no cancel button.
 struct UploadPill: View {
@@ -33,105 +32,61 @@ struct UploadPill: View {
 
     var body: some View {
         let paused = model.status.paused
-        let fill: Color = paused ? Palette.ink.opacity(0.6) : Palette.ink
-        GeometryReader { geo in
-            let controls: CGFloat = showsControls ? height * 0.78 : 0
-            let track = max(height, geo.size.width - controls)
-            let fillWidth = height + (track - height) * fraction
-            ZStack(alignment: .leading) {
-                Capsule().fill(Color.primary.opacity(0.07))
-                label
-                    .foregroundStyle(.primary)
-                    .frame(width: track, alignment: .leading)
-                    .mask(alignment: .trailing) { Rectangle().frame(width: max(0, track - fillWidth + 1)) }
-                Capsule()
-                    .fill(fill)
-                    .overlay(Hairlines().allowsHitTesting(false))
-                    .clipShape(Capsule())
-                    .frame(width: fillWidth)
-                Fizz(active: !paused && !reduceMotion, height: height)
-                    .frame(width: 70, height: height)
-                    .offset(x: fillWidth - 52)
-                    .allowsHitTesting(false)
-                label
-                    .foregroundStyle(Palette.onInk)
-                    .frame(width: track, alignment: .leading)
-                    .mask(alignment: .leading) { Capsule().frame(width: fillWidth) }
-                if showsControls { HStack {
-                    Spacer()
+        let fill: Color = paused ? Palette.ink.opacity(0.45) : Palette.ink
+        VStack(alignment: .leading, spacing: 9) {
+            HStack(spacing: 8) {
+                Text("\(Int((fraction * 100).rounded()))%")
+                    .font(.system(size: 13, weight: .semibold))
+                    .monospacedDigit()
+                    .numericTransition()
+                Text(paused ? "Paused" : "Uploading")
+                    .font(.system(size: 13))
+                    .foregroundStyle(.secondary)
+                Spacer(minLength: 8)
+                Text(fileLine)
+                    .font(.system(size: 12.5))
+                    .foregroundStyle(.secondary)
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if showsControls {
                     Button {
                         model.togglePause()
                     } label: {
                         Image(systemName: paused ? "play.fill" : "pause.fill")
-                            .font(.system(size: height * 0.24, weight: .semibold))
-                            .frame(width: height * 0.6, height: height * 0.6)
-                            .background(Circle().fill(Color.primary.opacity(0.08)))
+                            .font(.system(size: 10, weight: .semibold))
+                            .frame(width: 24, height: 24)
+                            .background(Circle().fill(Surface.track))
                             .contentShape(Circle())
                     }
                     .buttonStyle(.plain)
                     .help(paused ? "Resume uploads" : "Pause uploads")
                     .accessibilityLabel(paused ? "Resume uploads" : "Pause uploads")
                 }
-                .padding(.trailing, (height - height * 0.6) / 2) }
             }
-            .clipShape(Capsule())
+            GeometryReader { geo in
+                ZStack(alignment: .leading) {
+                    Capsule().fill(Surface.track)
+                    ZStack(alignment: .trailing) {
+                        Capsule().fill(fill)
+                        BarHairlines()
+                        if !paused { BarFizz(active: !reduceMotion) }
+                    }
+                    .frame(width: max(9, geo.size.width * fraction))
+                    .clipShape(Capsule())
+                }
+            }
+            .frame(height: 9)
         }
-        .frame(height: height)
-        .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.9), value: fraction)
+        .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.2), value: fraction)
         .animation(.easeOut(duration: 0.2), value: paused)
         .accessibilityElement(children: .contain)
         .accessibilityLabel("\(Int(fraction * 100)) percent uploaded")
     }
-
-    private var label: some View {
-        HStack(spacing: 8) {
-            Text("\(Int((fraction * 100).rounded()))%")
-                .font(.system(size: height * 0.3, weight: .bold, design: .rounded))
-                .monospacedDigit()
-                .numericTransition()
-            Text(model.status.paused ? "Paused" : "Uploading")
-                .font(.system(size: height * 0.23, weight: .semibold))
-            Spacer(minLength: 8)
-            Text(fileLine)
-                .font(.system(size: height * 0.22, design: .monospaced))
-                .opacity(0.85)
-                .lineLimit(1)
-                .truncationMode(.middle)
-        }
-        .padding(.leading, height * 0.36)
-        .padding(.trailing, height * 0.3)
-    }
 }
 
-/// Small bubbles drifting off the fill's edge. Paused with Reduce Motion.
-private struct Fizz: View {
-    var active: Bool
-    var height: CGFloat
-
-    var body: some View {
-        TimelineView(.animation(minimumInterval: 1 / 30, paused: !active)) { ctx in
-            Canvas { gc, size in
-                guard active else { return }
-                let t = ctx.date.timeIntervalSinceReferenceDate
-                for i in 0..<14 {
-                    let seed = Double(i) * 12.9898
-                    let speed = 0.35 + (sin(seed) + 1) * 0.25
-                    let life = (t * speed + Double(i) / 14).truncatingRemainder(dividingBy: 1)
-                    // Born near the edge (x ≈ 52), drifting back into the fill.
-                    let x = 52 + 8 * sin(seed * 3) - life * 40
-                    let y = size.height / 2 + sin(t * 1.7 + seed) * size.height * 0.28 * (0.4 + life)
-                    let r = (1.2 + (cos(seed) + 1) * 1.3) * (1 - life * 0.5)
-                    let alpha = sin(life * .pi) * 0.45
-                    let rect = CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)
-                    gc.fill(Path(ellipseIn: rect), with: .color(Palette.onInk.opacity(alpha)))
-                }
-            }
-        }
-    }
-}
-
-/// Darker diagonal hairlines across the upload fill.
-private struct Hairlines: View {
+/// Fine diagonal lines across the bar's fill: static texture, a touch
+/// lighter than the fill.
+struct BarHairlines: View {
     var body: some View {
         Canvas { gc, size in
             var p = Path()
@@ -139,10 +94,39 @@ private struct Hairlines: View {
             while x < size.width {
                 p.move(to: CGPoint(x: x, y: size.height))
                 p.addLine(to: CGPoint(x: x + size.height, y: 0))
-                x += 7
+                x += 5
             }
-            gc.stroke(p, with: .color(Palette.onInk.opacity(0.1)), lineWidth: 0.75)
+            gc.stroke(p, with: .color(Palette.onInk.opacity(0.09)), lineWidth: 0.75)
         }
+        .allowsHitTesting(false)
+    }
+}
+
+/// A few small bubbles drifting back from the fill's leading edge.
+/// With Reduce Motion on nothing is drawn, so the bar stays still.
+struct BarFizz: View {
+    var active: Bool
+
+    var body: some View {
+        TimelineView(.animation(minimumInterval: 1 / 30, paused: !active)) { ctx in
+            Canvas { gc, size in
+                guard active else { return }
+                let t = ctx.date.timeIntervalSinceReferenceDate
+                for i in 0..<8 {
+                    let seed = Double(i) * 12.9898
+                    let speed = 0.35 + (sin(seed) + 1) * 0.25
+                    let life = (t * speed + Double(i) / 8).truncatingRemainder(dividingBy: 1)
+                    // Born at the right end (the fill's edge), drifting left into it.
+                    let x = size.width - 3 - life * min(44, size.width * 0.8)
+                    let y = size.height / 2 + sin(t * 1.7 + seed) * size.height * 0.22 * (0.4 + life)
+                    let r = (0.9 + (cos(seed) + 1) * 0.5) * (1 - life * 0.5)
+                    let alpha = sin(life * .pi) * 0.3
+                    gc.fill(Path(ellipseIn: CGRect(x: x - r, y: y - r, width: r * 2, height: r * 2)),
+                            with: .color(Palette.onInk.opacity(alpha)))
+                }
+            }
+        }
+        .allowsHitTesting(false)
     }
 }
 
@@ -255,13 +239,16 @@ struct FolderDropCard: View {
             }
         }
         .disabled(!enabled)
-        .liquidGlassSurface(cornerRadius: 22, tint: targeted ? Palette.ink.opacity(0.18) : nil, interactive: !wide)
+        .background(
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .fill(targeted ? Surface.selection : (hovering ? Surface.hover : Surface.wash))
+        )
         .overlay(
-            RoundedRectangle(cornerRadius: 22, style: .continuous)
-                .strokeBorder(Palette.ink.opacity(targeted ? 0.7 : 0), lineWidth: 2)
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(targeted ? 0.45 : 0.18),
+                              style: StrokeStyle(lineWidth: 1.25, dash: [6, 5]))
                 .allowsHitTesting(false)
         )
-        .scaleEffect(targeted && !reduceMotion ? 1.015 : 1)
         .animation(Motion.spring(reduceMotion), value: targeted)
         .animation(Motion.hover(reduceMotion), value: hovering)
         .onHover { hovering = $0 && enabled }
@@ -287,7 +274,7 @@ struct FolderDropCard: View {
         .frame(maxWidth: .infinity)
         .padding(.vertical, compact ? 14 : 22)
         .padding(.horizontal, 12)
-        .contentShape(RoundedRectangle(cornerRadius: 22, style: .continuous))
+        .contentShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
         .help("Add files to Lockling. They're encrypted on this Mac first.")
     }
 
@@ -323,79 +310,22 @@ struct FolderDropCard: View {
     }
 }
 
-/// A neutral folder with a sheet of paper and an up arrow on its frosted
-/// front.
+/// A plain grey folder with an up arrow on it.
 struct UploadFolderGlyph: View {
     var size: CGFloat
     var lifted = false
 
     var body: some View {
-        let w = size * 1.25
-        let h = size
-        ZStack(alignment: .bottom) {
-            FolderTabShape()
-                .fill(Palette.ink.opacity(0.8))
-                .frame(width: w, height: h * 0.86)
-                .frame(maxHeight: .infinity, alignment: .top)
-            RoundedRectangle(cornerRadius: size * 0.08, style: .continuous)
-                .fill(Palette.light)
-                .overlay(
-                    RoundedRectangle(cornerRadius: size * 0.08, style: .continuous)
-                        .strokeBorder(Color.black.opacity(0.1), lineWidth: 0.75)
-                )
-                .frame(width: w * 0.7, height: h * 0.5)
-                .offset(y: lifted ? -h * 0.3 : -h * 0.22)
-            front
-                .frame(width: w, height: h * 0.66)
-                .overlay {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: size * 0.28, weight: .bold))
-                        .foregroundStyle(Palette.onInk)
-                        .offset(y: lifted ? -2 : 0)
-                }
-        }
-        .frame(width: w, height: h)
-        .shadow(color: .black.opacity(0.12), radius: 6, y: 3)
-        .accessibilityHidden(true)
-    }
-
-    @ViewBuilder
-    private var front: some View {
-        let shape = RoundedRectangle(cornerRadius: size * 0.16, style: .continuous)
-        let wash = LinearGradient(colors: [Palette.ink.opacity(0.75), Palette.ink.opacity(0.45)],
-                                  startPoint: .top, endPoint: .bottom)
-        let rim = shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.6), .white.opacity(0.08)],
-                                                    startPoint: .top, endPoint: .bottom), lineWidth: 0.8)
-        if #available(macOS 26.0, *) {
-            shape.fill(wash).glassEffect(.regular, in: shape).overlay(rim)
-        } else {
-            shape.fill(.ultraThinMaterial).overlay(shape.fill(wash)).overlay(rim)
-        }
-    }
-}
-
-/// The back of a folder: a body with a tab on the top left.
-struct FolderTabShape: Shape {
-    var tabHeightRatio: CGFloat = 0.16
-    var cornerRatio: CGFloat = 0.14
-
-    func path(in rect: CGRect) -> Path {
-        let r = min(rect.width, rect.height) * cornerRatio
-        let tabW = min(rect.width * 0.42, 130)
-        let tabH = rect.height * tabHeightRatio
-        var p = Path()
-        p.move(to: CGPoint(x: 0, y: r))
-        p.addQuadCurve(to: CGPoint(x: r, y: 0), control: .zero)
-        p.addLine(to: CGPoint(x: tabW - tabH * 0.6, y: 0))
-        p.addCurve(to: CGPoint(x: tabW + tabH * 0.6, y: tabH),
-                   control1: CGPoint(x: tabW, y: 0), control2: CGPoint(x: tabW, y: tabH))
-        p.addLine(to: CGPoint(x: rect.width - r, y: tabH))
-        p.addQuadCurve(to: CGPoint(x: rect.width, y: tabH + r), control: CGPoint(x: rect.width, y: tabH))
-        p.addLine(to: CGPoint(x: rect.width, y: rect.height - r))
-        p.addQuadCurve(to: CGPoint(x: rect.width - r, y: rect.height), control: CGPoint(x: rect.width, y: rect.height))
-        p.addLine(to: CGPoint(x: r, y: rect.height))
-        p.addQuadCurve(to: CGPoint(x: 0, y: rect.height - r), control: CGPoint(x: 0, y: rect.height))
-        p.closeSubpath()
-        return p
+        Image(systemName: "folder.fill")
+            .font(.system(size: size * 0.82))
+            .foregroundStyle(Surface.folder)
+            .overlay(alignment: .center) {
+                Image(systemName: "arrow.up")
+                    .font(.system(size: size * 0.26, weight: .semibold))
+                    .foregroundStyle(Surface.card)
+                    .offset(y: size * 0.06 + (lifted ? -2 : 0))
+            }
+            .frame(width: size * 1.1, height: size)
+            .accessibilityHidden(true)
     }
 }

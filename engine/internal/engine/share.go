@@ -392,9 +392,10 @@ func (e *Engine) sealFile(ctx context.Context, v *vfs.VFS, s ShareInfo, key *[sh
 
 // zipShare writes the share copy of a folder to w: a zip (stored, not
 // compressed, so it is fast and size-for-size) of every file in it,
-// sealed as a stream because its length isn't known until it is done.
+// sealed as a stream (SDSHARE3 with no size in its meta) because the length
+// isn't known until it is done.
 func (e *Engine) zipShare(ctx context.Context, v *vfs.VFS, s ShareInfo, key *[share.KeySize]byte, w io.Writer) (int64, error) {
-	sw, err := share.NewStreamWriter(w, s.Name, key)
+	sw, err := share.NewWriter(w, s.Name, -1, key)
 	if err != nil {
 		return 0, err
 	}

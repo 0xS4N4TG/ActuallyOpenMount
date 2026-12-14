@@ -47,11 +47,24 @@ struct MenuBarView: View {
                         .padding(.vertical, 12)
                         .transition(.opacity)
                 }
+                if model.status.connected {
+                    RecentLinksSection()
+                        .padding(.horizontal, 16)
+                        .padding(.vertical, 10)
+                        .task {
+                            // Fresh when the popover opens, and while a link is still being prepared.
+                            while !Task.isCancelled {
+                                await ShareLinks.shared.refresh(model: model)
+                                let busy = ShareLinks.shared.recent.contains { $0.isPreparing }
+                                try? await Task.sleep(nanoseconds: busy ? 2_000_000_000 : 15_000_000_000)
+                            }
+                        }
+                }
                 if let err = model.status.lastError ?? model.message, !err.isEmpty {
                     Divider().padding(.horizontal, 16)
                     Label(err, systemImage: "exclamationmark.triangle.fill")
                         .font(.callout)
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.danger)
                         .fixedSize(horizontal: false, vertical: true)
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)
@@ -219,20 +232,15 @@ struct DropResults: View {
 // MARK: - Native glass buttons
 
 extension View {
-    /// macOS 26 Liquid Glass buttons (`.glass` / `.glassProminent`), with the
-    /// standard bordered styles on earlier systems.
+    /// The app's two button looks: a solid ink pill for the one primary
+    /// action, and an outlined pill for everything else. (Liquid Glass is
+    /// left to the system's own toolbar and sidebar.)
     @ViewBuilder
     func glassButton(prominent: Bool = false, circle: Bool = false) -> some View {
         if prominent {
-            // Primary buttons are a solid ink fill (#F3F5F7 in dark mode)
-            // with dark text, not the system accent.
             self.buttonStyle(InkButtonStyle(circle: circle))
-        } else if #available(macOS 26.0, *) {
-            self.buttonStyle(.glass)
-                .buttonBorderShape(circle ? .circle : .capsule)
-                .controlSize(.large)
         } else {
-            self.buttonStyle(.bordered).controlSize(.large)
+            self.buttonStyle(OutlinePillStyle(circle: circle))
         }
     }
 }
@@ -254,16 +262,14 @@ struct InkButtonStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.body.weight(.semibold))
+                .font(.system(size: 13, weight: .medium))
                 .foregroundStyle(Palette.onInk)
                 .padding(.horizontal, circle ? 0 : 16)
-                .frame(minWidth: circle ? 32 : nil, minHeight: 32)
+                .frame(minWidth: circle ? 30 : nil, minHeight: circle ? 30 : 32)
                 .background {
                     if circle { Circle().fill(Palette.ink) } else { Capsule().fill(Palette.ink) }
                 }
                 .opacity(isEnabled ? (configuration.isPressed ? 0.8 : (hovering ? 0.92 : 1)) : 0.4)
-                .scaleEffect(configuration.isPressed ? 0.97 : 1)
-                .shadow(color: .black.opacity(0.15), radius: 4, y: 1)
                 .contentShape(Capsule())
                 .onHover { hovering = $0 }
                 .animation(.easeOut(duration: 0.12), value: configuration.isPressed)

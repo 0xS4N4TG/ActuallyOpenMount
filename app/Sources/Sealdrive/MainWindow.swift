@@ -18,6 +18,7 @@ struct MainWindowView: View {
                     detail
                         .id(model.tab)
                         .transition(.opacity)
+                        .background(Surface.window.ignoresSafeArea())
                         .toolbar { toolbar }
                 }
                 .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: model.tab)
@@ -71,42 +72,96 @@ struct MainWindowView: View {
 
 // MARK: - Sidebar
 
-private struct Sidebar: View {
+struct Sidebar: View {
     @EnvironmentObject var model: AppModel
+    @State private var hovered: WindowTab?
 
-    private var selection: Binding<WindowTab?> {
-        Binding(
-            get: { model.tab },
-            set: { tab in
-                guard let tab else { return }
-                if tab == .files { model.browsePath = "" }
-                model.tab = tab
-            }
-        )
+    private static let order: [WindowTab] = [.drive, .files, .offline, .deleted, .settings]
+
+    private func choose(_ tab: WindowTab) {
+        if tab == .files { model.browsePath = "" }
+        model.tab = tab
+    }
+
+    private func move(_ d: Int) {
+        guard let i = Self.order.firstIndex(of: model.tab) else { return }
+        let j = min(max(0, i + d), Self.order.count - 1)
+        if j != i { choose(Self.order[j]) }
     }
 
     var body: some View {
-        List(selection: selection) {
-            Section("Lockling") {
-                Label("Overview", systemImage: "gauge.with.dots.needle.33percent")
-                    .tag(WindowTab.drive)
-                Label("Files", systemImage: "externaldrive")
-                    .badge(model.itemCount ?? 0)
-                    .tag(WindowTab.files)
-                Label("Kept on This Mac", systemImage: "arrow.down.circle")
-                    .tag(WindowTab.offline)
-                Label("Recently Deleted", systemImage: "trash")
-                    .tag(WindowTab.deleted)
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                Text("Lockling")
+                    .font(.system(size: 11.5, weight: .medium))
+                    .foregroundStyle(.secondary)
+                    .padding(.horizontal, 10)
+                    .padding(.top, 6)
+                    .padding(.bottom, 4)
+                row(.drive, "Overview", "gauge.with.dots.needle.33percent")
+                row(.files, "Files", "externaldrive", badge: model.itemCount)
+                row(.offline, "Kept on This Mac", "arrow.down.circle")
+                row(.deleted, "Recently Deleted", "trash")
+                Spacer().frame(height: 14)
+                row(.settings, "Settings", "gearshape")
             }
-            Section {
-                Label("Settings", systemImage: "gearshape")
-                    .tag(WindowTab.settings)
-            }
+            .padding(.horizontal, 10)
+            .padding(.top, 4)
         }
-        .listStyle(.sidebar)
+        .sidebarKeys(up: { move(-1) }, down: { move(1) })
         .safeAreaInset(edge: .bottom) {
             StatusFooter()
                 .padding(12)
+        }
+    }
+
+    private func row(_ tab: WindowTab, _ title: String, _ icon: String, badge: Int? = nil) -> some View {
+        let selected = model.tab == tab
+        return Button {
+            choose(tab)
+        } label: {
+            HStack(spacing: 10) {
+                Image(systemName: icon)
+                    .font(.system(size: 15, weight: .regular))
+                    .frame(width: 22)
+                    .foregroundStyle(selected ? Color.primary : Color.secondary)
+                Text(title)
+                    .font(.system(size: 13.5, weight: selected ? .medium : .regular))
+                Spacer(minLength: 4)
+                if let badge, badge > 0 {
+                    Text("\(badge)")
+                        .font(.system(size: 12))
+                        .foregroundStyle(.secondary)
+                        .monospacedDigit()
+                }
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(
+                RoundedRectangle(cornerRadius: 8, style: .continuous)
+                    .fill(selected ? Surface.selection : (hovered == tab ? Surface.hover : Color.clear))
+            )
+            .contentShape(RoundedRectangle(cornerRadius: 8, style: .continuous))
+        }
+        .buttonStyle(.plain)
+        .onHover { hovered = $0 ? tab : (hovered == tab ? nil : hovered) }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+extension View {
+    /// Up and down arrows move through a custom list while it has focus
+    /// (macOS 14 and later; Tab reaches it).
+    @ViewBuilder
+    func sidebarKeys(up: @escaping () -> Void, down: @escaping () -> Void) -> some View {
+        if #available(macOS 14.0, *) {
+            self.focusable()
+                .focusEffectDisabled()
+                .onKeyPress(.upArrow) { up(); return .handled }
+                .onKeyPress(.downArrow) { down(); return .handled }
+        } else {
+            self
         }
     }
 }
@@ -203,7 +258,7 @@ struct DriveTab: View {
 
                 if let msg = model.messageKind == "tampered" ? nil : (model.message ?? model.status.lastError), !msg.isEmpty {
                     Label(msg, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.danger)
                         .padding(.horizontal, 14)
                         .padding(.vertical, 8)
                         .liquidGlassCapsule()
@@ -275,22 +330,21 @@ struct DriveTab: View {
     }
 
     private var recentCard: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text("Recently changed").font(.headline)
-            ForEach(recent) { item in
+        VStack(alignment: .leading, spacing: 0) {
+            Text("Recently changed")
+                .font(.headline)
+                .padding(.horizontal, 16)
+                .padding(.top, 16)
+                .padding(.bottom, 8)
+            ForEach(Array(recent.enumerated()), id: \.element.id) { i, item in
+                if i > 0 { Hairline().padding(.leading, 52).padding(.trailing, 16) }
                 Button {
                     model.reveal(item.path)
                 } label: {
-                    HStack(spacing: 10) {
-                        Image(systemName: fileIcon(item.name, isDir: false))
-                            .foregroundStyle(.secondary)
-                            .frame(width: 20)
-                        Text(item.name)
-                            .lineLimit(1)
-                            .truncationMode(.middle)
-                        Spacer()
+                    CleanRow(icon: fileIcon(item.name, isDir: false), title: item.name, subtitle: nil) {
                         if let m = item.modified {
                             Text(Fmt.relative(m))
+                                .font(.system(size: 12.5))
                                 .foregroundStyle(.secondary)
                         }
                     }
@@ -299,9 +353,10 @@ struct DriveTab: View {
                 .buttonStyle(.plain)
                 .help("Show in Finder")
             }
+            Spacer().frame(height: 6)
         }
-        .padding(20)
-        .liquidGlassSurface(cornerRadius: 22)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .cleanCard()
     }
 
     private var privacy: some View {
@@ -332,7 +387,7 @@ struct IntegrityWarning: View {
             Label("Some files in Google Drive were changed outside Lockling",
                   systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
-                .foregroundStyle(.orange)
+                .foregroundStyle(Theme.danger)
             Text(model.messageKind == "tampered"
                  ? "Lockling's signed list of your files was changed or replaced with an older one, so Lockling stays locked. This can mean someone with access to your Google account tampered with it."
                  : "Lockling won't open these files, because they don't match what this Mac last saved. Someone may have swapped them or put back an older version.")
@@ -451,10 +506,42 @@ struct OfflineTab: View {
     }
 
     private var list: some View {
-        List(selection: $selection) {
-            ForEach(shown, id: \.self) { path in
-                KeptRow(path: path, item: details[path])
+        VStack(spacing: 0) {
+            SelectAllHeader(total: shown.count, selected: selection.count, loading: loading, leading: 16,
+                            onSelectAll: { selection = Set(shown) },
+                            onClear: { selection = [] })
+            Hairline()
+            List(selection: $selection) {
+                ForEach(shown, id: \.self) { path in
+                    KeptRow(path: path, item: details[path], checked: selection.contains(path)) {
+                        if selection.contains(path) { selection.remove(path) } else { selection.insert(path) }
+                    }
+                    .standardProminence()
                     .tag(path)
+                    .listRowSeparator(.hidden)
+                    .listRowInsets(EdgeInsets())
+                }
+            }
+            .listStyle(.plain)
+            .scrollContentBackground(.hidden)
+            .noStripes()
+            .background(NeutralTableSelection(token: shown.hashValue, separators: true))
+        }
+        .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+        .cleanCard()
+        .padding(.horizontal, 16)
+        .padding(.top, 8)
+        .overlay(alignment: .bottom) {
+            if !selection.isEmpty {
+                FloatingBottomStack(busy: nil, error: nil, onDismissError: {}) {
+                    FloatingSelectionBar(count: selection.count, onClear: { selection = [] }) {
+                        Button("Stop Keeping") { stopKeeping(selection) }
+                            .glassButton()
+                            .disabled(progress != nil)
+                        Button("Show in Finder") { reveal(selection) }
+                            .glassButton()
+                    }
+                }
             }
         }
         .contextMenu(forSelectionType: String.self) { ids in
@@ -479,7 +566,7 @@ struct OfflineTab: View {
             }
             if let error {
                 Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
+                    .foregroundStyle(Theme.danger)
                     .transition(.opacity)
             }
             Text("In Finder, right-click an item and choose Keep Downloaded to do the same.")
@@ -580,35 +667,31 @@ struct OfflineTab: View {
 private struct KeptRow: View {
     var path: String
     var item: FileItem?
+    var checked = false
+    var onToggle: () -> Void = {}
 
     var body: some View {
         let name = (path as NSString).lastPathComponent
         let dir = (path as NSString).deletingLastPathComponent
-        HStack(spacing: 10) {
-            Image(systemName: fileIcon(name, isDir: item?.isDir ?? (name as NSString).pathExtension.isEmpty))
-                .foregroundStyle(.secondary)
-                .frame(width: 20)
-            VStack(alignment: .leading, spacing: 2) {
-                Text(name)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
-                Text(dir.isEmpty ? "Lockling" : "Lockling › " + dir.replacingOccurrences(of: "/", with: " › "))
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                    .lineLimit(1)
-                    .truncationMode(.middle)
+        HStack(spacing: 0) {
+            CheckBox(checked: checked, action: onToggle)
+                .padding(.leading, 16)
+            CleanRow(icon: fileIcon(name, isDir: item?.isDir ?? (name as NSString).pathExtension.isEmpty),
+                     title: name,
+                     subtitle: dir.isEmpty ? "Lockling" : "Lockling › " + dir.replacingOccurrences(of: "/", with: " › ")) {
+                HStack(spacing: 10) {
+                    if let item, !item.isDir {
+                        Text(Fmt.bytes(item.size))
+                            .font(.system(size: 12.5))
+                            .foregroundStyle(.secondary)
+                            .monospacedDigit()
+                    }
+                    Image(systemName: "checkmark.circle")
+                        .foregroundStyle(.secondary)
+                        .help("Kept on this Mac")
+                }
             }
-            Spacer()
-            if let item, !item.isDir {
-                Text(Fmt.bytes(item.size))
-                    .foregroundStyle(.secondary)
-                    .monospacedDigit()
-            }
-            Image(systemName: "checkmark.circle.fill")
-                .foregroundStyle(.secondary)
-                .help("Kept on this Mac")
         }
-        .padding(.vertical, 2)
     }
 }
 
@@ -639,6 +722,7 @@ struct KeepPickerSheet: View {
                     Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
                     TextField("Search Lockling", text: $query)
                         .textFieldStyle(.plain)
+                        .noFocusRing()
                     if !query.isEmpty {
                         Button { query = "" } label: {
                             Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -648,8 +732,9 @@ struct KeepPickerSheet: View {
                     }
                 }
                 .padding(.horizontal, 12)
-                .padding(.vertical, 8)
-                .liquidGlassCapsule()
+                .padding(.vertical, 9)
+                .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Surface.wash))
+                .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Surface.line, lineWidth: 1))
                 if query.isEmpty {
                     HStack(spacing: 6) {
                         Button {
@@ -670,15 +755,18 @@ struct KeepPickerSheet: View {
             }
             .padding(20)
 
-            Divider()
+            Hairline()
 
             ZStack {
-                List {
-                    ForEach(items) { item in
-                        row(item)
+                ScrollView {
+                    LazyVStack(spacing: 0) {
+                        ForEach(items) { item in
+                            row(item)
+                            Hairline().padding(.leading, 56)
+                        }
                     }
+                    .padding(.horizontal, 8)
                 }
-                .listStyle(.inset)
                 if items.isEmpty && !loading {
                     Text(query.isEmpty ? "This folder is empty." : "Nothing matches “\(query)”.")
                         .foregroundStyle(.secondary)
@@ -686,12 +774,12 @@ struct KeepPickerSheet: View {
             }
             .frame(maxHeight: .infinity)
 
-            Divider()
+            Hairline()
 
             HStack {
                 if let error {
                     Label(error, systemImage: "exclamationmark.triangle.fill")
-                        .foregroundStyle(.orange)
+                        .foregroundStyle(Theme.danger)
                         .lineLimit(1)
                 } else {
                     Text(chosen.isEmpty ? "Nothing chosen" : (chosen.count == 1 ? "1 chosen" : "\(chosen.count) chosen"))
@@ -713,6 +801,7 @@ struct KeepPickerSheet: View {
             .padding(16)
         }
         .frame(width: 520, height: 500)
+        .background(Surface.card)
         .tint(Palette.accent)
         .task(id: "\(folder)|\(query)") {
             if !query.isEmpty { try? await Task.sleep(nanoseconds: 200_000_000) }
@@ -764,6 +853,8 @@ struct KeepPickerSheet: View {
                 .accessibilityLabel("Open \(item.name)")
             }
         }
+        .padding(.vertical, 8)
+        .padding(.horizontal, 8)
         .contentShape(Rectangle())
         .onTapGesture(count: 2) { if item.isDir && query.isEmpty { folder = item.path } }
         .simultaneousGesture(TapGesture().onEnded { if !kept { toggle(item) } })
@@ -795,10 +886,15 @@ struct KeepPickerSheet: View {
 
 struct DeletedTab: View {
     @EnvironmentObject var model: AppModel
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var items: [DeletedItem] = []
+    @State private var selection: Set<String> = []
     @State private var error: String?
+    @State private var busy: String?
     @State private var loading = false
-    @State private var confirmForever: DeletedItem?
+    @State private var confirmForever: [DeletedItem] = []
+
+    private var selectedItems: [DeletedItem] { items.filter { selection.contains($0.id) } }
 
     var body: some View {
         Group {
@@ -807,36 +903,27 @@ struct DeletedTab: View {
             } else if items.isEmpty && !loading {
                 EmptyState(title: "Nothing deleted", systemImage: "trash", text: "Deleted files stay here for 30 days.")
             } else {
-                List {
-                    Section {
-                        ForEach(items) { item in
-                            HStack(spacing: 10) {
-                                Image(systemName: fileIcon(item.name, isDir: item.isDir))
-                                    .foregroundStyle(.secondary)
-                                    .frame(width: 20)
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(item.name)
-                                        .lineLimit(1)
-                                        .truncationMode(.middle)
-                                    Text("Deleted \(Fmt.relative(item.deletedAt)) · removed for good \(Fmt.relative(item.expiresAt))")
-                                        .font(.caption)
-                                        .foregroundStyle(.secondary)
-                                }
-                                Spacer()
-                                Button("Restore") { Task { await restore(item) } }
-                                    .glassButton()
-                            }
-                            .padding(.vertical, 2)
-                            .contextMenu {
-                                Button("Restore") { Task { await restore(item) } }
-                                Divider()
-                                Button("Delete Now…", role: .destructive) { confirmForever = item }
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 12) {
+                        VStack(spacing: 0) {
+                            SelectAllHeader(total: items.count, selected: selection.count, loading: loading,
+                                            leading: 16,
+                                            onSelectAll: { selection = Set(items.map(\.id)) },
+                                            onClear: { selection = [] })
+                            Hairline()
+                            ForEach(Array(items.enumerated()), id: \.element.id) { i, item in
+                                if i > 0 { Hairline().padding(.leading, 84).padding(.trailing, 16) }
+                                row(item)
                             }
                         }
-                    } footer: {
+                        .cleanCard()
                         Text("Items are removed for good 30 days after you delete them. Right-click an item to delete it now.")
+                            .font(.callout)
                             .foregroundStyle(.secondary)
+                            .padding(.horizontal, 4)
                     }
+                    .padding(22)
+                    .padding(.bottom, selection.isEmpty ? 0 : 60) // room for the selection bar
                 }
             }
         }
@@ -852,45 +939,136 @@ struct DeletedTab: View {
             }
         }
         .overlay(alignment: .bottom) {
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .padding(10)
+            FloatingBottomStack(busy: busy, error: error, onDismissError: { error = nil }) {
+                if !selection.isEmpty {
+                    FloatingSelectionBar(count: selection.count, onClear: { selection = [] }) {
+                        Button("Restore") { Task { await restore(selectedItems) } }
+                            .glassButton()
+                            .disabled(busy != nil)
+                        Button("Delete Now…", role: .destructive) { confirmForever = selectedItems }
+                            .glassButton()
+                            .disabled(busy != nil)
+                    }
+                }
             }
         }
         .task(id: model.status.connected) { await load() }
-        .alert("Delete “\(confirmForever?.name ?? "")” now?", isPresented: Binding(
-            get: { confirmForever != nil }, set: { if !$0 { confirmForever = nil } })) {
-            Button("Delete Now", role: .destructive) {
-                if let item = confirmForever { Task { await forever(item) } }
-            }
+        .alert(confirmTitle, isPresented: Binding(
+            get: { !confirmForever.isEmpty }, set: { if !$0 { confirmForever = [] } })) {
             Button("Cancel", role: .cancel) {}
+            Button("Delete Now", role: .destructive) {
+                let targets = confirmForever
+                Task { await forever(targets) }
+            }
         } message: {
-            Text("It can't be brought back after this.")
+            Text("This can't be undone.")
         }
+    }
+
+    private var confirmTitle: String {
+        confirmForever.count == 1 ? "Delete “\(confirmForever[0].name)” now?" : "Permanently delete \(confirmForever.count) items?"
+    }
+
+    private func row(_ item: DeletedItem) -> some View {
+        let selected = selection.contains(item.id)
+        return HStack(spacing: 0) {
+            CheckBox(checked: selected) { toggle(item.id) }
+                .padding(.leading, 16)
+            CleanRow(icon: fileIcon(item.name, isDir: item.isDir),
+                     title: item.name,
+                     subtitle: "Deleted \(Fmt.relative(item.deletedAt))") {
+                Button { Task { await restore([item]) } } label: {
+                    Label("Restore", systemImage: "arrow.uturn.backward")
+                }
+                .glassButton()
+                .disabled(busy != nil)
+            }
+        }
+        .padding(.vertical, 4)
+        .background(
+            RoundedRectangle(cornerRadius: 8, style: .continuous)
+                .fill(selected ? Surface.selection : Color.clear)
+                .padding(.horizontal, 6)
+        )
+        .contentShape(Rectangle())
+        .onTapGesture { toggle(item.id) }
+        .help("Removed for good \(Fmt.relative(item.expiresAt))")
+        .contextMenu {
+            Button("Restore") { Task { await restore(selected ? selectedItems : [item]) } }
+            Divider()
+            Button("Delete Now…", role: .destructive) { confirmForever = selected ? selectedItems : [item] }
+        }
+    }
+
+    private func toggle(_ id: String) {
+        if selection.contains(id) { selection.remove(id) } else { selection.insert(id) }
     }
 
     private func load() async {
-        guard model.status.connected else { items = []; return }
+        guard model.status.connected else { items = []; selection = []; return }
         loading = true
         defer { loading = false }
-        do { items = try await model.trash(); error = nil } catch {
-            self.error = (error as? EngineError)?.message ?? error.localizedDescription
-        }
-    }
-
-    private func restore(_ item: DeletedItem) async {
         do {
-            try await model.restoreDeleted(item.id)
-            withAnimation(.easeOut(duration: 0.25)) { items.removeAll { $0.id == item.id } }
+            items = try await model.trash()
+            selection.formIntersection(Set(items.map(\.id)))
+            error = nil
         } catch {
             self.error = (error as? EngineError)?.message ?? error.localizedDescription
         }
     }
 
-    private func forever(_ item: DeletedItem) async {
-        do { try await model.deleteForever(item.id); items.removeAll { $0.id == item.id } } catch {
-            self.error = (error as? EngineError)?.message ?? error.localizedDescription
+    /// Four at a time, with a count; what failed comes back with the reason.
+    private func restore(_ targets: [DeletedItem]) async {
+        guard !targets.isEmpty, busy == nil else { return }
+        error = nil
+        var done = 0
+        var failed = 0
+        var lastError: Error?
+        busy = targets.count == 1 ? "Restoring “\(targets[0].name)”…" : "Restoring 0 of \(targets.count)…"
+        var queue = targets[...]
+        await withTaskGroup(of: (String, Error?).self) { group in
+            func next() {
+                guard let item = queue.popFirst() else { return }
+                group.addTask { @MainActor in
+                    do { try await model.restoreDeleted(item.id); return (item.id, nil) } catch { return (item.id, error) }
+                }
+            }
+            for _ in 0..<4 { next() }
+            for await (id, e) in group {
+                done += 1
+                if let e { failed += 1; lastError = e } else {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                        items.removeAll { $0.id == id }
+                        selection.remove(id)
+                    }
+                }
+                if targets.count > 1 { busy = "Restoring \(done) of \(targets.count)…" }
+                next()
+            }
+        }
+        busy = nil
+        if let lastError {
+            let why = (lastError as? EngineError)?.message ?? lastError.localizedDescription
+            error = failed == 1 ? why : "\(failed) items couldn't be restored. \(why)"
+        }
+    }
+
+    /// One request for all of them.
+    private func forever(_ targets: [DeletedItem]) async {
+        guard !targets.isEmpty, busy == nil else { return }
+        error = nil
+        busy = targets.count == 1 ? "Deleting “\(targets[0].name)”…" : "Deleting \(targets.count) items…"
+        let failed = await model.deleteForever(targets.map(\.id))
+        busy = nil
+        let failedIDs = Set(failed.map(\.id))
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+            items.removeAll { t in targets.contains(where: { $0.id == t.id }) && !failedIDs.contains(t.id) }
+            selection.subtract(targets.map(\.id).filter { !failedIDs.contains($0) })
+        }
+        if let first = failed.first {
+            let why = (first.error as? EngineError)?.message ?? first.error.localizedDescription
+            error = failed.count == 1 ? why : "\(failed.count) of \(targets.count) items couldn't be deleted. \(why)"
+            await load()
         }
     }
 }

@@ -1,5 +1,4 @@
 import AppKit
-import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
@@ -203,9 +202,9 @@ struct FilesTab: View {
                            text: "Nothing in Lockling matches “\(query)”.")
             }
         } else {
-            VStack(spacing: 0) {
+            let inner = VStack(spacing: 0) {
                 selectionHeader(rows)
-                Divider()
+                Hairline()
                 Group {
                     if viewMode == .grid {
                         grid(rows)
@@ -215,35 +214,27 @@ struct FilesTab: View {
                 }
                 .transition(.opacity)
             }
+            if viewMode == .list {
+                inner
+                    .noStripes()
+                    .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous))
+                    .cleanCard()
+                    .padding(.horizontal, 16)
+                    .padding(.top, 8)
+                    .padding(.bottom, 16)
+            } else {
+                inner
+            }
         }
     }
 
     // MARK: Select-all header
 
     private func selectionHeader(_ rows: [FileItem]) -> some View {
-        let all = !rows.isEmpty && selection.count == rows.count
-        let some = !selection.isEmpty && !all
-        return HStack(spacing: 10) {
-            CheckBox(checked: all, mixed: some) {
-                selection = all || some ? [] : Set(rows.map(\.id))
-            }
-            .help(all || some ? "Deselect all" : "Select all")
-            Text(selection.isEmpty ? Fmt.items(rows.count) : "\(selection.count) selected")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .monospacedDigit()
-            Spacer()
-            if loading {
-                ProgressView().controlSize(.small)
-            }
-        }
-        .padding(.leading, viewMode == .list ? 13 : 18)
-        .padding(.trailing, 16)
-        .padding(.vertical, 7)
-        // A fixed height and no animation: the header is always there and
-        // only its words change, so the table under it never shifts.
-        .frame(height: 32)
-        .transaction { $0.animation = nil }
+        SelectAllHeader(total: rows.count, selected: selection.count, loading: loading,
+                        leading: viewMode == .list ? 13 : 18,
+                        onSelectAll: { selection = Set(rows.map(\.id)) },
+                        onClear: { selection = [] })
     }
 
     // MARK: List
@@ -252,6 +243,7 @@ struct FilesTab: View {
         Table(rows, selection: $selection, sortOrder: tableSort) {
             TableColumn("") { item in
                 CheckBox(checked: selection.contains(item.id)) { toggle(item.id) }
+                    .standardProminence()
             }
             .width(20)
 
@@ -264,11 +256,12 @@ struct FilesTab: View {
                         .lineLimit(1)
                         .truncationMode(.middle)
                     if item.offline ?? false {
-                        Image(systemName: "arrow.down.circle.fill")
+                        Image(systemName: "arrow.down.circle")
                             .foregroundStyle(.secondary)
                             .help("Kept on this Mac")
                     }
                 }
+                .standardProminence()
             }
             .width(min: 220, ideal: 340)
 
@@ -276,21 +269,26 @@ struct FilesTab: View {
                 Text(item.isDir ? "—" : Fmt.bytes(item.size))
                     .foregroundStyle(.secondary)
                     .monospacedDigit()
+                    .standardProminence()
             }
             .width(min: 70, ideal: 90)
 
             TableColumn("On This Mac", value: \.onMacKey) { item in
                 Text(onMacText(item))
                     .foregroundStyle(.secondary)
+                    .standardProminence()
             }
             .width(min: 90, ideal: 110)
 
             TableColumn("Date Modified", value: \.modifiedKey) { item in
                 Text(item.modified.map { Fmt.relative($0) } ?? "—")
                     .foregroundStyle(.secondary)
+                    .standardProminence()
             }
             .width(min: 90, ideal: 130)
         }
+        .scrollContentBackground(.hidden)
+        .background(NeutralTableSelection(token: rows.map(\.id).hashValue, separators: true, rowHeight: 34))
         .contextMenu(forSelectionType: FileItem.ID.self) { ids in
             itemMenu(ids)
         } primaryAction: { ids in
@@ -414,68 +412,27 @@ struct FilesTab: View {
 
     // MARK: Selection bar
 
-    @ViewBuilder
     private var bottomBar: some View {
-        VStack(spacing: 8) {
-            if let busy {
-                HStack(spacing: 8) {
-                    ProgressView().controlSize(.small)
-                    Text(busy).lineLimit(1).truncationMode(.middle)
-                }
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-                .liquidGlassCapsule()
-                .transition(.opacity)
-            }
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill")
-                    .foregroundStyle(.orange)
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 8)
-                    .liquidGlassCapsule()
-                    .transition(.opacity)
-                    .onTapGesture { self.error = nil }
-                    .help("Click to dismiss")
-            }
+        FloatingBottomStack(busy: busy, error: error, onDismissError: { error = nil }) {
             if !selection.isEmpty && model.status.connected {
                 selectionBar
-                    .transition(.opacity)
             }
         }
-        .padding(14)
     }
 
     private var selectionBar: some View {
         let targets = selectedItems
         let allKept = !targets.isEmpty && targets.allSatisfy { $0.offline ?? false }
-        return GlassGroup(spacing: 6) {
-            HStack(spacing: 6) {
-                Text("\(selection.count) selected")
-                    .font(.callout.weight(.semibold))
-                    .monospacedDigit()
-                    .padding(.horizontal, 10)
-                Button(allKept ? "Stop Keeping" : "Keep on This Mac") {
-                    Task { await setOffline(targets, !allKept) }
-                }
-                .glassButton()
-                Button("Show in Finder") { reveal(targets) }
-                    .glassButton()
-                Button("Delete", role: .destructive) { confirmDelete = targets }
-                    .glassButton()
-                Button {
-                    selection = []
-                } label: {
-                    Image(systemName: "xmark")
-                        .frame(width: 14, height: 14)
-                }
-                .glassButton(circle: true)
-                .help("Clear selection (Esc)")
-                .accessibilityLabel("Clear selection")
+        return FloatingSelectionBar(count: selection.count, onClear: { selection = [] }) {
+            Button(allKept ? "Stop Keeping" : "Keep on This Mac") {
+                Task { await setOffline(targets, !allKept) }
             }
-            .padding(6)
-            .liquidGlassCapsule()
+            .glassButton()
+            Button("Show in Finder") { reveal(targets) }
+                .glassButton()
+            Button("Delete", role: .destructive) { confirmDelete = targets }
+                .glassButton()
         }
-        .transaction { $0.animation = nil } // the count changes in place, no morphing
     }
 
     // MARK: Menus and actions
@@ -670,9 +627,9 @@ struct FilesTab: View {
     @ViewBuilder
     private var dropHighlight: some View {
         if dropTargeted {
-            RoundedRectangle(cornerRadius: 12, style: .continuous)
-                .strokeBorder(Palette.ink.opacity(0.6), lineWidth: 2)
-                .background(Palette.ink.opacity(0.05), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+            RoundedRectangle(cornerRadius: 14, style: .continuous)
+                .strokeBorder(Color.primary.opacity(0.45), style: StrokeStyle(lineWidth: 1.5, dash: [6, 5]))
+                .background(Surface.selection, in: RoundedRectangle(cornerRadius: 14, style: .continuous))
                 .overlay {
                     Label("Drop to add to \(model.browsePath.isEmpty ? "Lockling" : (model.browsePath as NSString).lastPathComponent)",
                           systemImage: "arrow.down.doc")
@@ -696,7 +653,7 @@ extension FileItem {
 // MARK: - Versions
 
 /// Earlier versions of one file, from Google Drive's revision history: a
-/// chart of each version's size over time, then restore actions.
+/// list with a Restore pill on each.
 struct VersionsSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -708,23 +665,21 @@ struct VersionsSheet: View {
     @State private var error: String?
     @State private var done: String?
 
-    private var chronological: [FileVersion] { versions.sorted { $0.modified < $1.modified } }
-
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 12) {
-                Image(systemName: fileIcon(item.name, isDir: false))
-                    .font(.title2)
+        VStack(alignment: .leading, spacing: 0) {
+            HStack(alignment: .firstTextBaseline) {
+                Text("Versions of \(item.name)")
+                    .font(.system(size: 13.5, weight: .semibold))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                Spacer(minLength: 12)
+                Text(versions.count == 1 ? "1 version" : "\(versions.count) versions")
+                    .font(.system(size: 12.5))
                     .foregroundStyle(.secondary)
-                VStack(alignment: .leading, spacing: 2) {
-                    Text(item.name)
-                        .font(.headline)
-                        .lineLimit(1)
-                        .truncationMode(.middle)
-                    Text(versions.count == 1 ? "1 version" : "\(versions.count) versions")
-                        .foregroundStyle(.secondary)
-                }
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 14)
+            Hairline()
 
             if loading {
                 ProgressView().frame(maxWidth: .infinity, minHeight: 200)
@@ -733,92 +688,59 @@ struct VersionsSheet: View {
                            text: "When this file changes, Google Drive keeps the earlier versions for a while.")
                     .frame(minHeight: 200)
             } else {
-                chart
-                    .frame(height: 190)
-                List {
-                    ForEach(versions) { v in
-                        HStack {
-                            VStack(alignment: .leading, spacing: 2) {
-                                Text(Fmt.date(v.modified))
-                                Text("\(Fmt.relative(v.modified)) · \(Fmt.bytes(v.size))")
-                                    .font(.caption)
-                                    .foregroundStyle(.secondary)
+                ScrollView {
+                    VStack(spacing: 0) {
+                        ForEach(Array(versions.enumerated()), id: \.element.id) { i, v in
+                            if i > 0 { Hairline().padding(.leading, 56).padding(.trailing, 16) }
+                            CleanRow(icon: "clock", title: Fmt.friendlyDate(v.modified), subtitle: Fmt.bytes(v.size)) {
+                                if v.current {
+                                    Text("Current")
+                                        .font(.system(size: 12.5))
+                                        .foregroundStyle(.secondary)
+                                } else {
+                                    HStack(spacing: 8) {
+                                        Button("Save Copy") { Task { await restore(v, asCopy: true) } }
+                                            .glassButton()
+                                            .disabled(busy)
+                                        Button {
+                                            Task { await restore(v, asCopy: false) }
+                                        } label: {
+                                            Label("Restore", systemImage: "arrow.uturn.backward")
+                                        }
+                                        .glassButton()
+                                        .disabled(busy)
+                                    }
+                                }
                             }
-                            Spacer()
-                            if v.current {
-                                Text("Current")
-                                    .foregroundStyle(.secondary)
-                            } else {
-                                Button("Save Copy") { Task { await restore(v, asCopy: true) } }
-                                    .glassButton()
-                                    .disabled(busy)
-                                Button("Restore") { Task { await restore(v, asCopy: false) } }
-                                    .glassButton(prominent: true)
-                                    .disabled(busy)
-                            }
+                            .padding(.vertical, 4)
                         }
                     }
                 }
-                .listStyle(.inset)
-                .frame(minHeight: 140, maxHeight: 220)
+                .frame(minHeight: 140, maxHeight: 300)
             }
 
-            if let done {
-                Label(done, systemImage: "checkmark.circle.fill").foregroundStyle(.secondary)
-            }
-            if let error {
-                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
-            }
-            HStack {
+            Hairline()
+            HStack(spacing: 10) {
+                if let done {
+                    Label(done, systemImage: "checkmark.circle").foregroundStyle(.secondary)
+                        .font(.callout)
+                }
+                if let error {
+                    Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(Theme.danger)
+                        .font(.callout)
+                }
                 Spacer()
                 Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
                     .glassButton(prominent: true)
             }
+            .padding(.horizontal, 20)
+            .padding(.vertical, 12)
         }
-        .padding(20)
-        .frame(width: 560)
+        .frame(width: 520)
+        .background(Surface.card)
+        .tint(Palette.accent)
         .task { await load() }
-    }
-
-    /// One rounded column per version, by date; the current version is the
-    /// accent colour and labelled.
-    private var chart: some View {
-        Chart(chronological) { v in
-            BarMark(
-                x: .value("Version", Fmt.date(v.modified)),
-                y: .value("Size", Double(v.size)),
-                width: .ratio(0.55)
-            )
-            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
-            .foregroundStyle(v.current ? AnyShapeStyle(Palette.ink.gradient)
-                                       : AnyShapeStyle(Color.secondary.opacity(0.25)))
-            .annotation(position: .top, spacing: 6) {
-                Text(v.current ? "Current" : Fmt.bytes(v.size))
-                    .font(.caption2.weight(.semibold))
-                    .foregroundStyle(v.current ? Palette.onInk : .secondary)
-                    .padding(.horizontal, 7)
-                    .padding(.vertical, 3)
-                    .background {
-                        if v.current {
-                            Capsule().fill(Palette.ink)
-                        } else {
-                            Capsule().fill(Color.secondary.opacity(0.12))
-                        }
-                    }
-            }
-        }
-        .chartYAxis {
-            AxisMarks(position: .leading) { value in
-                AxisGridLine().foregroundStyle(Color.secondary.opacity(0.15))
-                AxisValueLabel {
-                    if let d = value.as(Double.self) { Text(Fmt.bytes(Int64(d))) }
-                }
-            }
-        }
-        .chartXAxis {
-            AxisMarks { _ in AxisValueLabel().font(.caption2) }
-        }
     }
 
     private func load() async {

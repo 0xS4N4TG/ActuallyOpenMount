@@ -131,7 +131,7 @@ struct StatisticsCard: View {
                         .frame(maxWidth: .infinity, minHeight: 140)
                 } else {
                     StatisticsChart(slices: Self.pieSlices(stats.slices), shown: shown)
-                        .animation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.55, dampingFraction: 0.8),
+                        .animation(.easeOut(duration: reduceMotion ? 0.15 : 0.25),
                                    value: stats.slices)
                 }
             }
@@ -143,7 +143,7 @@ struct StatisticsCard: View {
         .animation(.easeOut(duration: 0.2), value: stats.loading)
         .task {
             await stats.refresh(model: model)
-            withAnimation(reduceMotion ? .easeOut(duration: 0.2) : .spring(response: 0.55, dampingFraction: 0.78)) {
+            withAnimation(.easeOut(duration: reduceMotion ? 0.15 : 0.3)) {
                 shown = true
             }
         }
@@ -243,7 +243,7 @@ struct LegendSwatch: View {
 /// same clear gap along every cut and rounded corners. Every wedge is
 /// drawn at least `minSweep` degrees wide so a small one keeps a visible
 /// body; the legend carries the true numbers. Wedges grow in from their
-/// middles (and to new sizes) with a spring.
+/// middles (and to new sizes) with a short ease-out.
 struct PastelPie: View {
     var slices: [DriveStats.Slice]
     var colors: [Color]
@@ -455,21 +455,20 @@ struct StorageCard: View {
     private func bar(limit: Int64) -> some View {
         GeometryReader { geo in
             let gap: CGFloat = 4
-            let h: CGFloat = 14
+            let h: CGFloat = 9
             let parts = self.parts
             let usable = geo.size.width - gap * CGFloat(parts.count)
             let widths = parts.map { max(h, usable * CGFloat(Double($0.bytes) / Double(limit))) }
             HStack(spacing: gap) {
                 ForEach(Array(parts.enumerated()), id: \.element.id) { i, p in
                     Capsule().fill(p.color)
-                        .overlay(Capsule().strokeBorder(Color.primary.opacity(0.12), lineWidth: 0.5))
                         .frame(width: widths[i])
                 }
-                Capsule().fill(Color.primary.opacity(0.08))
+                Capsule().fill(Surface.track)
             }
         }
-        .frame(height: 14)
-        .animation(reduceMotion ? nil : .spring(response: 0.5, dampingFraction: 0.9), value: parts.map(\.bytes))
+        .frame(height: 9)
+        .animation(.easeOut(duration: 0.2), value: parts.map(\.bytes))
         .accessibilityElement()
         .accessibilityLabel("Google Drive storage")
     }

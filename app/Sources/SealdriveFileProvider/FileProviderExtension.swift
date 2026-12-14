@@ -327,6 +327,13 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
 
     static let shareAction = NSFileProviderExtensionActionIdentifier("io.github.0xs4n4tg.sealdrive.share")
 
+    /// A Darwin notification: no data, any process may listen. The app
+    /// watches for these (see ShareSignal in the app).
+    static func postDarwin(_ name: String) {
+        CFNotificationCenterPostNotification(CFNotificationCenterGetDarwinNotifyCenter(),
+                                             CFNotificationName(name as CFString), nil, nil, true)
+    }
+
     /// Copy Sealdrive Link: an expiring link that opens one encrypted copy
     /// of a file, or of a folder as a zip (see engine/internal/share). The
     /// engine returns the link at once and makes the copy in the
@@ -348,9 +355,17 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
                     pb.clearContents()
                     pb.setString(s.url, forType: .string)
                 }
+                // Tell the app, which shows "Link copied" under its menu
+                // bar icon (and puts the URL on the clipboard again, in
+                // case this sandboxed process's write didn't stick).
+                Self.postDarwin("io.github.0xs4n4tg.sealdrive.share.made")
                 progress.completedUnitCount = 1
                 completionHandler(nil)
             } catch {
+                let ns = error as NSError
+                let linkService = ns.domain == NSCocoaErrorDomain && ns.code == NSUserCancelledError + 1_000_000
+                Self.postDarwin(linkService ? "io.github.0xs4n4tg.sealdrive.share.failed.linkService"
+                                            : "io.github.0xs4n4tg.sealdrive.share.failed")
                 completionHandler(api.finderError(error))
             }
         }

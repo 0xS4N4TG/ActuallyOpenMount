@@ -4,20 +4,20 @@ import SwiftUI
 
 // MARK: - Motion
 
-/// One set of springs for the whole app. With Reduce Motion on, things
-/// fade instead of moving.
+/// One set of motion for the whole app: short ease-out fades and size
+/// changes, nothing that overshoots or pops. (Reduce Motion shortens them.)
 enum Motion {
     static func spring(_ reduce: Bool) -> Animation {
-        reduce ? .easeOut(duration: 0.15) : .spring(response: 0.3, dampingFraction: 0.85)
+        .easeOut(duration: reduce ? 0.12 : 0.18)
     }
 
     static func hover(_ reduce: Bool) -> Animation? {
         reduce ? nil : .easeOut(duration: 0.15)
     }
 
-    /// Slides in from an edge and fades, or only fades with Reduce Motion.
+    /// A plain fade; the edge is ignored.
     static func slide(_ edge: Edge, _ reduce: Bool) -> AnyTransition {
-        reduce ? .opacity : .move(edge: edge).combined(with: .opacity)
+        .opacity
     }
 }
 
@@ -64,6 +64,157 @@ struct CheckBox: View {
         }
         .buttonStyle(.plain)
         .accessibilityLabel(checked ? "Selected" : "Not selected")
+    }
+}
+
+// MARK: - Neutral selection for tables and lists
+
+/// Draws the selection of a SwiftUI `Table` or `List` (both are
+/// NSTableViews underneath) in a neutral grey with rounded corners,
+/// instead of the system accent colour.
+///
+/// Put it in the table's `.background`. It finds the NSTableView, turns the
+/// system highlight off (`selectionHighlightStyle = .none`) and puts one
+/// transparent view behind the rows that paints a rounded grey rectangle
+/// for each selected row. Selection itself is untouched, so the keyboard
+/// (arrows, ⇧, ⌘A), ⌘-click, context menus, double-click and sorting all
+/// stay the table's own. `token` should change whenever the rows do.
+struct NeutralTableSelection: NSViewRepresentable {
+    var token: Int = 0
+    var separators = false
+    var rowHeight: CGFloat? = nil
+
+    func makeNSView(context: Context) -> Probe { Probe() }
+
+    func updateNSView(_ v: Probe, context: Context) {
+        v.separators = separators
+        v.rowHeight = rowHeight
+        v.token = token
+        v.schedule()
+    }
+
+    final class Probe: NSView {
+        var token = 0
+        var separators = false
+        var rowHeight: CGFloat?
+        private weak var table: NSTableView?
+        private var underlay: SelectionUnderlay?
+        private var observers: [NSObjectProtocol] = []
+        private var tries = 0
+
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func viewDidMoveToWindow() {
+            super.viewDidMoveToWindow()
+            if window != nil { schedule() }
+        }
+
+        func schedule() {
+            DispatchQueue.main.async { [weak self] in self?.attach() }
+        }
+
+        private func findTable() -> NSTableView? {
+            func search(_ v: NSView) -> NSTableView? {
+                if let t = v as? NSTableView { return t }
+                for sub in v.subviews where sub !== self {
+                    if let t = search(sub) { return t }
+                }
+                return nil
+            }
+            var up = superview
+            var depth = 0
+            while let v = up, depth < 10 {
+                if let t = search(v) { return t }
+                up = v.superview
+                depth += 1
+            }
+            return nil
+        }
+
+        private func attach() {
+            if table == nil || table?.window == nil { table = findTable() }
+            guard let tv = table else {
+                // The table may not exist yet; look again a few times.
+                if tries < 20 {
+                    tries += 1
+                    DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak self] in self?.attach() }
+                }
+                return
+            }
+            configure(tv)
+            underlay?.needsDisplay = true
+        }
+
+        private func configure(_ tv: NSTableView) {
+            tv.selectionHighlightStyle = .none
+            tv.focusRingType = .none
+            tv.usesAlternatingRowBackgroundColors = false
+            if let rowHeight, tv.rowHeight != rowHeight { tv.rowHeight = rowHeight }
+            if underlay == nil || underlay?.superview !== tv {
+                let u = SelectionUnderlay(table: tv)
+                u.separators = separators
+                tv.addSubview(u, positioned: .below, relativeTo: nil)
+                underlay = u
+                tv.postsFrameChangedNotifications = true
+                let nc = NotificationCenter.default
+                let redraw: (Notification) -> Void = { [weak self] _ in
+                    guard let self, let tv = self.table else { return }
+                    tv.selectionHighlightStyle = .none
+                    self.underlay?.frame = tv.bounds
+                    self.underlay?.needsDisplay = true
+                }
+                observers = [
+                    nc.addObserver(forName: NSTableView.selectionDidChangeNotification, object: tv, queue: .main, using: redraw),
+                    nc.addObserver(forName: NSView.frameDidChangeNotification, object: tv, queue: .main, using: redraw),
+                    nc.addObserver(forName: NSWindow.didBecomeKeyNotification, object: tv.window, queue: .main, using: redraw),
+                    nc.addObserver(forName: NSWindow.didResignKeyNotification, object: tv.window, queue: .main, using: redraw),
+                ]
+            }
+            underlay?.separators = separators
+            underlay?.frame = tv.bounds
+        }
+
+        deinit {
+            observers.forEach { NotificationCenter.default.removeObserver($0) }
+            underlay?.removeFromSuperview()
+        }
+    }
+
+    final class SelectionUnderlay: NSView {
+        private weak var table: NSTableView?
+        var separators = false
+        init(table: NSTableView) {
+            self.table = table
+            super.init(frame: table.bounds)
+            autoresizingMask = [.width, .height]
+        }
+        required init?(coder: NSCoder) { fatalError("not used") }
+        override var isFlipped: Bool { true }
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+
+        override func draw(_ dirtyRect: NSRect) {
+            guard let tv = table else { return }
+            effectiveAppearance.performAsCurrentDrawingAppearance {
+                if separators {
+                    // A hairline under each row (drawn here, because setting the
+                    // table's own grid crashes SwiftUI's row views).
+                    Surface.nsLine.setFill()
+                    let visible = tv.rows(in: dirtyRect)
+                    for r in visible.location..<(visible.location + visible.length) where r < tv.numberOfRows - 1 {
+                        let rect = tv.rect(ofRow: r)
+                        NSRect(x: rect.minX + 12, y: rect.maxY - 0.5, width: rect.width - 24, height: 1).fill()
+                    }
+                }
+                let rows = tv.selectedRowIndexes
+                guard !rows.isEmpty else { return }
+                Surface.nsSelection.setFill()
+                for r in rows {
+                    let rect = tv.rect(ofRow: r)
+                    guard rect.intersects(dirtyRect) else { continue }
+                    NSBezierPath(roundedRect: rect.insetBy(dx: 6, dy: 1), xRadius: 7, yRadius: 7).fill()
+                }
+            }
+        }
     }
 }
 

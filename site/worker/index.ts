@@ -6,7 +6,8 @@
 //   GET  /api/k/<id>                                          -> 200 {half} | 404 | 410
 //   POST /api/k/<id>/revoke  {token}                          -> 204 | 400 | 403 | 404
 //
-// Everything else is the static site (the ASSETS binding).
+// Everything else is the static site (the ASSETS binding), including /sw.js.
+// /s/dl/* is handled in the browser by that service worker; see fetch() below.
 
 interface D1Result {
   meta: { changes?: number };
@@ -175,6 +176,16 @@ export default {
       } catch {
         return err(500, "internal error");
       }
+    }
+    // /s/dl/<id> is answered by the service worker (public/sw.js, scope /s/)
+    // with a streamed download. It only gets here when no worker was running
+    // (a browser without service workers, or one that was just cleared), so
+    // say what happened instead of serving the site's 404 page as a "download".
+    if (url.pathname.startsWith("/s/dl/")) {
+      return new Response("This download can't start without the Lockling service worker. Go back to the share page and try again.", {
+        status: 404,
+        headers: { "cache-control": "no-store", "content-type": "text/plain; charset=utf-8", "x-content-type-options": "nosniff" },
+      });
     }
     // Google's site-verification check wants this exact URL with a 200,
     // but asset routing redirects *.html to the extensionless path.

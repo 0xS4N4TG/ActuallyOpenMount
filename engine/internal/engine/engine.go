@@ -970,8 +970,11 @@ type FileInfo struct {
 	Offline  bool      `json:"offline"` // kept on this Mac
 }
 
+// clean normalises a drive path. Spaces are kept: " .png" and "a " are
+// real names, and trimming them made such files impossible to delete,
+// rename or open ("object not found").
 func clean(p string) string {
-	p = path.Clean("/" + strings.TrimSpace(p))
+	p = path.Clean("/" + p)
 	return strings.TrimPrefix(p, "/")
 }
 
@@ -1399,6 +1402,38 @@ func (e *Engine) DeleteForever(ctx context.Context, id string) error {
 	e.mu.Unlock()
 	e.fpSyncBin()
 	return nil
+}
+
+// DeleteForeverMany removes several items from Recently Deleted for good,
+// four at a time. It returns the ones that failed (Path holds the ID).
+func (e *Engine) DeleteForeverMany(ctx context.Context, ids []string) ([]DeleteFailure, error) {
+	if _, _, _, err := e.session(); err != nil {
+		return nil, err
+	}
+	failed := []DeleteFailure{}
+	var mu sync.Mutex
+	var wg sync.WaitGroup
+	sem := make(chan struct{}, 4)
+	seen := map[string]bool{}
+	for _, id := range ids {
+		if id == "" || seen[id] {
+			continue
+		}
+		seen[id] = true
+		wg.Add(1)
+		sem <- struct{}{}
+		go func(id string) {
+			defer wg.Done()
+			defer func() { <-sem }()
+			if err := e.DeleteForever(ctx, id); err != nil {
+				mu.Lock()
+				failed = append(failed, DeleteFailure{Path: id, Error: err.Error(), err: err})
+				mu.Unlock()
+			}
+		}(id)
+	}
+	wg.Wait()
+	return failed, nil
 }
 
 // ---- versions -----------------------------------------------------------

@@ -2,54 +2,57 @@ import AppKit
 import SwiftUI
 
 /// Older names for the neutral palette, kept so call sites stay put.
-/// Nothing here has a hue except `green` (connected / on this Mac),
-/// `warn` and `danger`.
+/// Nothing here has a hue except `danger` (system red) and the chart
+/// pastels in Stats.swift.
 enum Theme {
-    static let canvas = Color(red: 0.122, green: 0.122, blue: 0.122)          // #1F1F1F
-    static let nsCanvas = NSColor(red: 0.122, green: 0.122, blue: 0.122, alpha: 1)
-    static let sidebar = Color(red: 0.094, green: 0.094, blue: 0.098)         // #181819
-    static let surface = Color(red: 0.165, green: 0.165, blue: 0.173)         // #2A2A2C
-    static let surfaceElevated = Color(red: 0.200, green: 0.200, blue: 0.212) // #333336
-    static let lightCard = Color(red: 0.953, green: 0.961, blue: 0.969)       // #F3F5F7
-    static let lightCardSubtle = Color(red: 0.914, green: 0.925, blue: 0.937) // #E9ECEF
-    static let inkDark = Color(red: 0.102, green: 0.106, blue: 0.118)         // #1A1B1E
-    static let inkMuted = Color(red: 0.420, green: 0.447, blue: 0.502)        // #6B7280
-    /// Hairlines that work on light and dark.
-    static let border = Color.primary.opacity(0.08)
-    static let lightBorder = Color.black.opacity(0.07)
-
-    /// The app's accent is graphite, never the system's colour.
-    static let accent = Palette.accent
-    static let deep = Palette.ink
-    static let soft = Palette.selection
-    static let green = Color(red: 0.133, green: 0.773, blue: 0.369)           // #22C55E
-    static let greenInk = Color(red: 0.086, green: 0.502, blue: 0.239)        // #16803D
-    static let greenSoft = Color(red: 0.133, green: 0.773, blue: 0.369).opacity(0.16)
-    static let warn = Color(red: 0.961, green: 0.620, blue: 0.043)            // #F59E0B
-    static let danger = Color(red: 0.937, green: 0.267, blue: 0.267)          // #EF4444
-    static let nsAccent = NSColor(srgbRed: 0.42, green: 0.43, blue: 0.45, alpha: 1)
+    static let canvas = Surface.window
+    static let danger = Color.red
+    /// Warnings are said in words, not colour: neutral grey.
+    static let warn = Color.secondary
+    static let border = Surface.line
 }
 
-/// Lockling's own accent: graphite, whatever accent colour the person
-/// picked in System Settings.
-///
-/// `NSAccentColorName` (an asset-catalog AccentColor) only applies when
-/// the system accent is Multicolor, and SwiftUI's `.tint` doesn't reach
-/// AppKit-drawn things such as the sidebar's selection, focus rings,
-/// text selection and menu highlights. AppKit reads `AppleAccentColor`
-/// and `AppleHighlightColor` through NSUserDefaults, where the argument
-/// domain is searched before NSGlobalDomain, so setting them there before
-/// NSApplication starts makes every control graphite for this process
-/// only. Nothing is written to disk. -1 is Graphite; the highlight grey
-/// gives a light grey text selection in light mode and a mid grey in dark.
-enum AppAccent {
-    static func install() {
-        let d = UserDefaults.standard
-        var args = d.volatileDomain(forName: UserDefaults.argumentDomain)
-        args["AppleAccentColor"] = -1
-        args["AppleHighlightColor"] = "0.600000 0.600000 0.600000 Other"
-        d.setVolatileDomain(args, forName: UserDefaults.argumentDomain)
+/// The surfaces of the app, taken from the mockups on the site: a light
+/// neutral window, white cards with a hairline edge and a soft shadow,
+/// and in dark mode plain neutral greys (no tint, no blue cast).
+enum Surface {
+    /// Window background: #F3F5F7 / #1C1C1E.
+    static let window = Color.dynamic(light: NSColor(srgbRed: 0.953, green: 0.961, blue: 0.969, alpha: 1),
+                                      dark: NSColor(srgbRed: 0.110, green: 0.110, blue: 0.118, alpha: 1))
+    static let nsWindow = NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.110, green: 0.110, blue: 0.118, alpha: 1)
+            : NSColor(srgbRed: 0.953, green: 0.961, blue: 0.969, alpha: 1)
     }
+    static let nsCardBG = NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            ? NSColor(srgbRed: 0.137, green: 0.137, blue: 0.145, alpha: 1) : NSColor(white: 1, alpha: 1)
+    }
+    /// Cards: white / #232325.
+    static let card = Color.dynamic(light: NSColor(white: 1, alpha: 1),
+                                    dark: NSColor(srgbRed: 0.137, green: 0.137, blue: 0.145, alpha: 1))
+    /// Fields and pills sitting on a card: white / #2C2C2E.
+    static let raised = Color.dynamic(light: NSColor(white: 1, alpha: 1),
+                                      dark: NSColor(srgbRed: 0.173, green: 0.173, blue: 0.180, alpha: 1))
+    /// Hairlines: black 9% / white 11%.
+    static let line = Color.dynamic(light: NSColor(white: 0, alpha: 0.09), dark: NSColor(white: 1, alpha: 0.11))
+    /// The empty part of a progress bar: black 8% / white 12%.
+    static let track = Color.dynamic(light: NSColor(white: 0, alpha: 0.08), dark: NSColor(white: 1, alpha: 0.12))
+    /// A faint wash for dashed drop areas and search fields.
+    static let wash = Color.dynamic(light: NSColor(white: 0, alpha: 0.025), dark: NSColor(white: 1, alpha: 0.04))
+    /// Hover on a row or button.
+    static let hover = Color.dynamic(light: NSColor(white: 0, alpha: 0.04), dark: NSColor(white: 1, alpha: 0.06))
+    /// Selection, drawn by us in every list: black 7% / white 10%.
+    static let selection = Color.dynamic(light: NSColor(white: 0, alpha: 0.07), dark: NSColor(white: 1, alpha: 0.10))
+    static let nsSelection = NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.10) : NSColor(white: 0, alpha: 0.07)
+    }
+    static let nsLine = NSColor(name: nil) { a in
+        a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.11) : NSColor(white: 0, alpha: 0.09)
+    }
+    /// Plain folder glyph grey.
+    static let folder = Color.dynamic(light: NSColor(srgbRed: 0.69, green: 0.71, blue: 0.74, alpha: 1),
+                                      dark: NSColor(srgbRed: 0.45, green: 0.45, blue: 0.47, alpha: 1))
 }
 
 extension Color {
@@ -71,25 +74,29 @@ extension Color {
                            blue: CGFloat(hex & 0xFF) / 255, alpha: 1)
         })
     }
+
+    static func dynamic(light: NSColor, dark: NSColor) -> Color {
+        Color(nsColor: NSColor(name: nil) { appearance in
+            appearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? dark : light
+        })
+    }
 }
 
-/// The neutral palette: #1F1F1F and #F3F5F7 with greys between, no hue.
-/// In dark mode the "accent" (ink) is #F3F5F7 on #1F1F1F; in light mode
-/// it flips so the same controls stay readable. Green is only for the
-/// connected / on-this-Mac status; red only for destructive actions.
+/// Greys only: #232323 ink on white in light mode, a near-white ink on
+/// #1C1C1E in dark. Red is only for destructive actions.
 enum Palette {
-    static let dark = Color(hex: 0x1F1F1F)
+    static let dark = Color(hex: 0x232323)
     static let light = Color(hex: 0xF3F5F7)
-    /// Primary fills, checkboxes, selection rings, the tint.
+    /// Primary fills, checkboxes, the tint.
     static let ink = Color.adaptive(light: 0x1F1F1F, dark: 0xF3F5F7)
     /// Text and icons on an `ink` fill.
-    static let onInk = Color.adaptive(light: 0xF3F5F7, dark: 0x1F1F1F)
+    static let onInk = Color.adaptive(light: 0xFFFFFF, dark: 0x1C1C1E)
     /// Translucent selection highlight.
-    static let selection = ink.opacity(0.14)
-    /// The tint for system controls (switches, checkboxes, spinners,
-    /// sidebar): a graphite that holds white text in light and dark.
-    static let accent = Color.adaptive(light: 0x66696E, dark: 0x6B6E73)
-    static let ok = Color.green
+    static let selection = Surface.selection
+    /// The tint for system controls (switches, progress bars): a mid grey
+    /// that holds a white knob in light and dark.
+    static let accent = Color.adaptive(light: 0x4A4A4D, dark: 0x8A8A8E)
+    static let ok = Color.secondary
 
     /// Chart and storage segments, most to least prominent.
     static let ramp: [Color] = [
@@ -99,15 +106,171 @@ enum Palette {
         .adaptive(light: 0xB4B7BB, dark: 0x5E6166),
         .adaptive(light: 0xD6D8DB, dark: 0x3E4044),
     ]
+}
 
-    /// Folder icon backs, picked per folder name.
-    static let folderBacks: [Color] = [
-        Color(hex: 0xE9EBEE), Color(hex: 0xC6C9CD), Color(hex: 0x8E9196), Color(hex: 0x5C5F63), Color(hex: 0x3D3F42),
-    ]
+// MARK: - Clean card, rows and pills
 
-    static func folderBack(for name: String) -> Color {
-        let hash = name.unicodeScalars.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1.value) }
-        return folderBacks[Int(UInt(bitPattern: hash) % UInt(folderBacks.count))]
+extension View {
+    /// The mockups' window card: white (or #232325), a hairline edge, a
+    /// soft shadow.
+    func cleanCard(radius: CGFloat = 14, shadow: Bool = true) -> some View {
+        let shape = RoundedRectangle(cornerRadius: radius, style: .continuous)
+        return self
+            .background(shape.fill(Surface.card))
+            .overlay(shape.strokeBorder(Surface.line, lineWidth: 1))
+            .shadow(color: .black.opacity(shadow ? 0.06 : 0), radius: 14, y: 6)
+    }
+}
+
+/// A one-pixel line between rows.
+struct Hairline: View {
+    var body: some View {
+        Rectangle().fill(Surface.line).frame(height: 1)
+    }
+}
+
+/// A row for a clean list: leading icon, name over a grey second line, and
+/// anything on the right. Rows in a card are separated with `Hairline`.
+struct CleanRow<Trailing: View>: View {
+    var icon: String
+    var title: String
+    var subtitle: String?
+    var iconColor: Color = Color.secondary
+    @ViewBuilder var trailing: () -> Trailing
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Image(systemName: icon)
+                .font(.system(size: 17, weight: .light))
+                .foregroundStyle(iconColor)
+                .frame(width: 24)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(title)
+                    .font(.system(size: 14))
+                    .lineLimit(1)
+                    .truncationMode(.middle)
+                if let subtitle {
+                    Text(subtitle)
+                        .font(.system(size: 12.5))
+                        .foregroundStyle(.secondary)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                }
+            }
+            Spacer(minLength: 8)
+            trailing()
+        }
+        .padding(.vertical, 10)
+        .padding(.horizontal, 16)
+    }
+}
+
+/// An outlined pill: a hairline edge on a white (or #2C2C2E) fill, 13 pt
+/// medium text and an optional small symbol, like the mockups' "Restore".
+struct OutlinePillStyle: ButtonStyle {
+    var circle = false
+    var small = false
+    @Environment(\.isEnabled) private var isEnabled
+
+    func makeBody(configuration: Configuration) -> some View {
+        PillLabel(configuration: configuration, circle: circle, small: small, isEnabled: isEnabled)
+    }
+
+    private struct PillLabel: View {
+        let configuration: Configuration
+        let circle: Bool
+        let small: Bool
+        let isEnabled: Bool
+        @State private var hovering = false
+
+        var body: some View {
+            let fill = hovering || configuration.isPressed ? Surface.hover : Color.clear
+            configuration.label
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(configuration.role == .destructive ? Theme.danger : Color.primary)
+                .padding(.horizontal, circle ? 0 : (small ? 11 : 14))
+                .frame(minWidth: circle ? 30 : nil, minHeight: circle ? 30 : (small ? 28 : 32))
+                .background {
+                    if circle {
+                        Circle().fill(Surface.raised)
+                        Circle().fill(fill)
+                    } else {
+                        Capsule().fill(Surface.raised)
+                        Capsule().fill(fill)
+                    }
+                }
+                .overlay {
+                    if circle { Circle().strokeBorder(Surface.line, lineWidth: 1) }
+                    else { Capsule().strokeBorder(Surface.line, lineWidth: 1) }
+                }
+                .opacity(isEnabled ? 1 : 0.45)
+                .contentShape(Capsule())
+                .onHover { hovering = $0 }
+        }
+    }
+}
+
+/// A text field in the clean look: a hairline-edged rounded box, no
+/// system focus ring (that one takes the system accent colour); focus
+/// darkens the edge.
+struct CleanFieldStyle: ViewModifier {
+    @FocusState private var focused: Bool
+    func body(content: Content) -> some View {
+        content
+            .textFieldStyle(.plain)
+            .focused($focused)
+            .padding(.horizontal, 12)
+            .padding(.vertical, 9)
+            .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Surface.wash))
+            .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous)
+                .strokeBorder(focused ? Color.primary.opacity(0.35) : Surface.line, lineWidth: 1))
+            .noFocusRing()
+    }
+}
+
+extension View {
+    func cleanField() -> some View { modifier(CleanFieldStyle()) }
+
+    /// Hides the system focus ring, which is drawn in the accent colour.
+    @ViewBuilder
+    func noFocusRing() -> some View {
+        if #available(macOS 14.0, *) { self.focusEffectDisabled() } else { self }
+    }
+
+    /// No zebra stripes in a Table or List.
+    @ViewBuilder
+    func noStripes() -> some View {
+        if #available(macOS 14.4, *) { self.alternatingRowBackgrounds(.disabled) } else { self }
+    }
+
+    /// Foreground colour for a selected row: the system turns text white
+    /// on its accent highlight; ours is a light grey, so keep it normal.
+    @ViewBuilder
+    func standardProminence() -> some View {
+        if #available(macOS 14.0, *) { environment(\.backgroundProminence, .standard) } else { self }
+    }
+}
+
+/// Makes text selection in text fields a neutral grey instead of the
+/// system accent colour, without touching the system accent itself (which
+/// would also change the window's traffic lights).
+enum NeutralTextSelection {
+    @MainActor
+    static func install() {
+        NotificationCenter.default.addObserver(forName: NSWindow.didBecomeKeyNotification, object: nil, queue: .main) { n in
+            guard let w = n.object as? NSWindow else { return }
+            Task { @MainActor in apply(to: w) }
+        }
+    }
+
+    @MainActor
+    static func apply(to w: NSWindow) {
+        guard let editor = w.fieldEditor(true, for: nil) as? NSTextView else { return }
+        let grey = NSColor(name: nil) { a in
+            a.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua ? NSColor(white: 1, alpha: 0.22) : NSColor(white: 0, alpha: 0.15)
+        }
+        editor.selectedTextAttributes = [.backgroundColor: grey, .foregroundColor: NSColor.labelColor]
+        editor.insertionPointColor = .labelColor
     }
 }
 
@@ -135,6 +298,15 @@ enum Fmt {
     static func date(_ d: Date?) -> String {
         guard let d, d.timeIntervalSince1970 > 0 else { return "—" }
         return d.formatted(date: .abbreviated, time: .shortened)
+    }
+
+    /// "Today, 2:18 PM", "Yesterday, 11:40 PM", "Dec 9, 6:05 PM".
+    static func friendlyDate(_ d: Date) -> String {
+        let time = d.formatted(date: .omitted, time: .shortened)
+        let cal = Calendar.current
+        if cal.isDateInToday(d) { return "Today, \(time)" }
+        if cal.isDateInYesterday(d) { return "Yesterday, \(time)" }
+        return d.formatted(.dateTime.month(.abbreviated).day()) + ", " + time
     }
 
     static func items(_ n: Int) -> String { n == 1 ? "1 item" : "\(n) items" }
@@ -180,9 +352,9 @@ struct Badge: View {
         if filled {
             switch tone {
             case .accent: return Palette.onInk
-            case .green: return Theme.greenInk
+            case .green: return Color.primary.opacity(0.85)
             case .neutral: return Color.primary.opacity(0.85)
-            case .warn: return Theme.warn
+            case .warn: return Color.secondary
             }
         } else {
             return Color.secondary
@@ -193,9 +365,9 @@ struct Badge: View {
         if filled {
             switch tone {
             case .accent: return Palette.ink
-            case .green: return Theme.greenSoft
+            case .green: return Color.primary.opacity(0.10)
             case .neutral: return Color.primary.opacity(0.10)
-            case .warn: return Theme.warn.opacity(0.18)
+            case .warn: return Color.primary.opacity(0.08)
             }
         } else {
             return Color.primary.opacity(0.07)
@@ -207,15 +379,15 @@ struct Callout: View {
     var systemImage: String
     var title: String
     var text: String
-    var tint: Color = Theme.warn
+    var tint: Color = .secondary
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
             Image(systemName: systemImage)
                 .foregroundStyle(tint)
-                .font(.system(size: 15, weight: .semibold))
+                .font(.system(size: 15, weight: .regular))
             VStack(alignment: .leading, spacing: 3) {
                 Text(title)
-                    .font(.system(size: 12, weight: .semibold))
+                    .font(.system(size: 12.5, weight: .semibold))
                     .foregroundStyle(.primary)
                 Text(text)
                     .font(.system(size: 12))
@@ -225,8 +397,8 @@ struct Callout: View {
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.10)))
-        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 1))
+        .background(RoundedRectangle(cornerRadius: 10, style: .continuous).fill(Surface.wash))
+        .overlay(RoundedRectangle(cornerRadius: 10, style: .continuous).strokeBorder(Surface.line, lineWidth: 1))
     }
 }
 
@@ -245,7 +417,7 @@ struct ErrorLine: View {
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
-            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.danger.opacity(0.12)))
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.danger.opacity(0.08)))
         }
     }
 }
@@ -261,7 +433,7 @@ func fileIcon(_ name: String, isDir: Bool) -> String {
     case "txt", "md", "rtf": return "doc.text"
     case "key", "ppt", "pptx": return "rectangle.on.rectangle"
     case "numbers", "xls", "xlsx", "csv": return "tablecells"
-    case "pages", "doc", "docx": return "doc.text.fill"
+    case "pages", "doc", "docx": return "doc.text"
     case "swift", "go", "js", "ts", "py", "c", "h", "rs", "json", "html", "css": return "chevron.left.forwardslash.chevron.right"
     default: return "doc"
     }

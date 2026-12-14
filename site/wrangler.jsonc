@@ -11,6 +11,10 @@
     "directory": "./out",
     "binding": "ASSETS",
     // /api/* runs the Worker; everything else is served straight from out/.
+    // That includes /sw.js (the streaming saver) on purpose: it must come
+    // from the asset store untouched. /s/dl/* never matches an asset, so it
+    // falls through to the Worker, which answers 404 (see worker/index.ts);
+    // normally the service worker answers it in the browser first.
     "run_worker_first": ["/api/*", "/googledd13dd71a6adf2d0.html"]
   },
   // Daily cleanup of expired share entries.
