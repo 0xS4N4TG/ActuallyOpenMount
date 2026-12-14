@@ -5,8 +5,8 @@ choose **Connect Cloudflare R2**, authorize the app in your browser, then
 select the account and bucket. Use the same account and bucket on your other
 Macs to reopen the vault with your Lockling password or recovery key.
 
-Enable R2 and create a private bucket in the default jurisdiction in your Cloudflare account before
-connecting. A dedicated bucket makes it easier to keep Lockling's files
+Enable R2 and create a private bucket in your Cloudflare account’s default
+jurisdiction before connecting. A dedicated bucket keeps Lockling’s files
 together. The app uses `Sealdrive/data/` for encrypted files and names
 and `Sealdrive/.appdata/` for the sealed key and signed file list. Keep
 the bucket private, including its public development URL and custom domains.
@@ -16,8 +16,9 @@ opens or creates the vault there. It does not migrate any data.
 
 R2 deletes are permanent. Recently Deleted, file versions and share links
 use Google Drive features and are currently available only on Google Drive.
-The R2 REST API caps uploads at 300 MB per encrypted object, including
-encryption overhead. See the [R2 upload API](https://developers.cloudflare.com/api/r2/objects/methods/put/).
+Lockling uses the S3-compatible API and uploads large encrypted files in
+parts. R2 permits up to 4.995 TiB per uploaded object, including encryption
+overhead. See [R2 limits](https://developers.cloudflare.com/r2/platform/limits/).
 
 ## Configure R2 sign-in for a build
 
@@ -29,18 +30,23 @@ S3 key.
    with token endpoint authentication method `none` and authorization code
    with PKCE S256. Enable the refresh token grant and
    register the exact redirect URI `http://127.0.0.1:8976/cloudflare/callback`.
-2. Set required permissions for listing accounts and buckets and reading,
-   writing, and deleting bucket objects. Use **Account Read**, **Workers R2
-   Storage Metadata Read**, and **Workers R2 Storage Bucket Item Write** where
-   available. Check the available OAuth scopes and their IDs using
-   [List OAuth Scopes](https://developers.cloudflare.com/api/iam/oauth-scopes/methods/list/).
-   These permissions can apply to other buckets in the authorized account.
-   Lockling directs its object calls to the bucket selected in the app.
+2. Set required scopes for listing accounts and buckets, accessing bucket
+   objects, and provisioning account API tokens. The relevant permissions
+   are **Account Read**, **Workers R2 Storage Metadata Read**, **Workers R2
+   Storage Bucket Item Write**, and **Account API Tokens Write**. Use the
+   registered client's scope IDs from [List OAuth Scopes](https://developers.cloudflare.com/api/iam/oauth-scopes/methods/list/).
+   Verify that the client supports the token-provisioning grant and that the
+   connecting Cloudflare user can provision account API tokens. Cloudflare
+   [announced the grant](https://developers.cloudflare.com/changelog/post/2026-10-01-account-api-token-provisioning/)
+   for its CLI first. Confirm that the Lockling client can create a
+   bucket-scoped token before distributing the build.
 3. Copy `config/cloudflare.env.example` to `config/cloudflare.env`. Set the
    public client ID and the space-separated API scope IDs registered in the
    previous step. Lockling includes `offline_access` automatically. Run
    `scripts/build-app.sh` to embed this configuration. The app keeps the
-   resulting user tokens in the macOS login Keychain.
+   OAuth tokens in the macOS login Keychain. The engine uses them to mint
+   an eight-hour credential restricted to objects in the chosen bucket.
+   That S3 credential stays in engine memory and is renewed as needed.
 4. For distribution outside the Cloudflare account that owns the OAuth
    client, verify the publisher domain and promote the client to public
    visibility before shipping the build.

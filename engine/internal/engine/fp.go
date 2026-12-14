@@ -162,10 +162,9 @@ func (e *Engine) room(n int64) error {
 	e.mu.Lock()
 	a, b, stack := e.account, e.backend, e.stack
 	e.mu.Unlock()
-	if b != nil && b.R2 != nil && stack != nil {
-		if n > r2.MaxObjectSize || stack.Cipher.EncryptedSize(n) > r2.MaxObjectSize {
-			return r2.ErrObjectTooLarge
-		}
+	if b != nil && b.R2 != nil && stack != nil &&
+		(n > r2.MaxObjectSize || stack.Cipher.EncryptedSize(n) > r2.MaxObjectSize) {
+		return r2.ErrObjectTooLarge
 	}
 	if a == nil || a.LimitBytes <= 0 {
 		return nil

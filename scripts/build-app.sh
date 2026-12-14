@@ -64,7 +64,7 @@ if [[ -f "$ROOT/config/cloudflare.env" ]]; then
 fi
 CLOUDFLARE_APP_ID="${SEALDRIVE_CLOUDFLARE_CLIENT_ID:-}"
 CLOUDFLARE_APP_SCOPES="${SEALDRIVE_CLOUDFLARE_SCOPES:-}"
-if [[ ! "$CLOUDFLARE_APP_ID" =~ ^[A-Za-z0-9._-]*$ || ! "$CLOUDFLARE_APP_SCOPES" =~ ^[A-Za-z0-9._[:blank:]-]*$ ]]; then
+if [[ ! "$CLOUDFLARE_APP_ID" =~ ^[A-Za-z0-9._-]*$ || ! "$CLOUDFLARE_APP_SCOPES" =~ ^[A-Za-z0-9._:[:blank:]-]*$ ]]; then
   echo "error: the Cloudflare OAuth client ID or scopes have unexpected characters." >&2
   exit 1
 fi

@@ -4,10 +4,11 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"fmt"
+	"html"
 	"io"
 	"net/http"
 	"net/http/httptest"
-	"net/url"
 	"sort"
 	"strconv"
 	"strings"
@@ -15,6 +16,7 @@ import (
 	"testing"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
 	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/cache"
@@ -25,50 +27,30 @@ import (
 	"golang.org/x/oauth2"
 )
 
+func testBucket(endpoint string) *Bucket {
+	return newBucket("lockling-test", endpoint, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: "test-key", SecretAccessKey: "test-secret"}, nil
+	}))
+}
+
 func TestEncryptedR2RoundTrip(t *testing.T) {
 	ctx := context.Background()
-	const account = "023e105f4ecef8ad9ca31a8372d0c353"
-	const endpoint = "/accounts/" + account + "/r2/buckets/lockling-test/objects"
 	var mu sync.Mutex
 	objects := map[string]string{}
 	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
 		mu.Lock()
 		defer mu.Unlock()
-		if req.Header.Get("Authorization") != "Bearer mock-access" {
-			t.Error("R2 request missing OAuth bearer token")
+		if !strings.Contains(req.Header.Get("Authorization"), "AWS4-HMAC-SHA256 Credential=test-key/") {
+			t.Error("R2 request missing its S3 signature")
 			w.WriteHeader(http.StatusUnauthorized)
 			return
 		}
-		if req.URL.Path == endpoint {
-			query := req.URL.Query()
-			var keys []string
-			for key := range objects {
-				if strings.HasPrefix(key, query.Get("prefix")) {
-					keys = append(keys, key)
-				}
-			}
-			sort.Strings(keys)
-			var result []objectInfo
-			var prefixes []string
-			for _, key := range keys {
-				rest := strings.TrimPrefix(key, query.Get("prefix"))
-				if query.Get("delimiter") == "/" && strings.Contains(rest, "/") {
-					prefix := query.Get("prefix") + strings.SplitN(rest, "/", 2)[0] + "/"
-					if len(prefixes) == 0 || prefixes[len(prefixes)-1] != prefix {
-						prefixes = append(prefixes, prefix)
-					}
-					continue
-				}
-				result = append(result, objectInfo{Key: key, Size: int64(len(objects[key])), Modified: time.Now()})
-				if query.Get("per_page") == "1" {
-					break
-				}
-			}
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true, "result": result,
-				"result_info": map[string]any{"delimited": prefixes}})
+		query := req.URL.Query()
+		if req.URL.Path == "/lockling-test" && query.Get("list-type") == "2" {
+			writeListing(w, objects, query.Get("prefix"), query.Get("delimiter"))
 			return
 		}
-		key, ok := strings.CutPrefix(req.URL.Path, endpoint+"/")
+		key, ok := strings.CutPrefix(req.URL.Path, "/lockling-test/")
 		if !ok {
 			t.Errorf("unexpected endpoint %s", req.URL.Path)
 			w.WriteHeader(http.StatusNotFound)
@@ -83,20 +65,34 @@ func TestEncryptedR2RoundTrip(t *testing.T) {
 				return
 			}
 			objects[key] = string(body)
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true,
-				"result": map[string]any{"key": key, "uploaded": time.Now(), "size": strconv.Itoa(len(body))}})
-		case http.MethodGet:
+			w.Header().Set("ETag", `"test-etag"`)
+		case http.MethodHead, http.MethodGet:
 			body, ok := objects[key]
 			if !ok {
 				w.WriteHeader(http.StatusNotFound)
 				return
 			}
-			// Simulate the REST endpoint ignoring a Range header.
-			w.Header().Set("Content-Type", "application/octet-stream")
-			_, _ = io.WriteString(w, body)
+			w.Header().Set("Last-Modified", time.Now().UTC().Format(http.TimeFormat))
+			opt, err := fs.ParseRangeOption(req.Header.Get("Range"))
+			if err == nil {
+				start, limit := opt.Decode(int64(len(body)))
+				end := min(start+limit, int64(len(body)))
+				if limit < 0 {
+					end = int64(len(body))
+				}
+				w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end-1, len(body)))
+				body = body[start:end]
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+				w.WriteHeader(http.StatusPartialContent)
+			} else {
+				w.Header().Set("Content-Length", strconv.Itoa(len(body)))
+			}
+			if req.Method == http.MethodGet {
+				_, _ = io.WriteString(w, body)
+			}
 		case http.MethodDelete:
 			delete(objects, key)
-			_ = json.NewEncoder(w).Encode(map[string]any{"success": true})
+			w.WriteHeader(http.StatusNoContent)
 		default:
 			t.Errorf("unexpected method %s", req.Method)
 			w.WriteHeader(http.StatusMethodNotAllowed)
@@ -104,9 +100,7 @@ func TestEncryptedR2RoundTrip(t *testing.T) {
 	}))
 	defer server.Close()
 
-	client := NewClient(OAuthConfig("mock-client", "account.read", ""), &oauth2.Token{AccessToken: "mock-access"}, nil)
-	client.base = server.URL
-	raw := client.Fs(account, "lockling-test", "lockling-r2-test", "Sealdrive/data")
+	raw := testBucket(server.URL).Fs("lockling-r2-test", "Sealdrive/data")
 	name := raw.Name() + ":" + raw.Root()
 	cache.Put(name, raw)
 	defer cache.Clear()
@@ -174,15 +168,131 @@ func TestEncryptedR2RoundTrip(t *testing.T) {
 	}
 }
 
-func TestObjectKeyEscaping(t *testing.T) {
-	f := (&Client{}).Fs("account", "bucket", "test", "Sealdrive/data").(*filesystem)
-	encoded := f.objectURL("a/b #?%.txt")
-	want := "/accounts/account/r2/buckets/bucket/objects/Sealdrive/data/a/b%20%23%3F%25.txt"
-	if encoded != want {
-		t.Fatalf("object URL = %q, want %q", encoded, want)
+func writeListing(w http.ResponseWriter, objects map[string]string, prefix, delimiter string) {
+	_, _ = io.WriteString(w, "<ListBucketResult><IsTruncated>false</IsTruncated>")
+	keys := make([]string, 0, len(objects))
+	for key := range objects {
+		keys = append(keys, key)
 	}
-	parsed, err := url.Parse(encoded)
-	if err != nil || parsed.Path != "/accounts/account/r2/buckets/bucket/objects/Sealdrive/data/a/b #?%.txt" {
-		t.Fatalf("object path = %v, %v", parsed, err)
+	sort.Strings(keys)
+	dirs := map[string]bool{}
+	for _, key := range keys {
+		rest, ok := strings.CutPrefix(key, prefix)
+		if !ok {
+			continue
+		}
+		if dir, _, found := strings.Cut(rest, "/"); found && delimiter == "/" {
+			group := prefix + dir + "/"
+			if !dirs[group] {
+				fmt.Fprintf(w, "<CommonPrefixes><Prefix>%s</Prefix></CommonPrefixes>", html.EscapeString(group))
+				dirs[group] = true
+			}
+			continue
+		}
+		fmt.Fprintf(w, "<Contents><Key>%s</Key><Size>%d</Size></Contents>", html.EscapeString(key), len(objects[key]))
+	}
+	_, _ = io.WriteString(w, "</ListBucketResult>")
+}
+
+type zeroReader struct{}
+
+func (zeroReader) Read(p []byte) (int, error) {
+	clear(p)
+	return len(p), nil
+}
+
+func TestUploadAboveRESTLimit(t *testing.T) {
+	const size = 301_000_000
+	var mu sync.Mutex
+	var total int64
+	parts := 0
+	completed := false
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		q := req.URL.Query()
+		switch {
+		case req.Method == http.MethodPost && q.Has("uploads"):
+			_, _ = io.WriteString(w, "<InitiateMultipartUploadResult><UploadId>mock-upload</UploadId></InitiateMultipartUploadResult>")
+		case req.Method == http.MethodPut && q.Get("uploadId") == "mock-upload" && q.Has("partNumber"):
+			n, err := io.Copy(io.Discard, req.Body)
+			if err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			mu.Lock()
+			total += n
+			parts++
+			mu.Unlock()
+			w.Header().Set("ETag", `"part-`+q.Get("partNumber")+`"`)
+		case req.Method == http.MethodPost && q.Get("uploadId") == "mock-upload":
+			mu.Lock()
+			completed = true
+			mu.Unlock()
+			_, _ = io.WriteString(w, "<CompleteMultipartUploadResult><ETag>\"multipart-19\"</ETag></CompleteMultipartUploadResult>")
+		default:
+			t.Errorf("unexpected upload request: %s %s", req.Method, req.URL)
+			w.WriteHeader(http.StatusBadRequest)
+		}
+	}))
+	defer server.Close()
+	f := testBucket(server.URL).Fs("test", "Sealdrive/data")
+	src := rcloneobject.NewStaticObjectInfo("large-file", time.Now(), size, true, nil, f)
+	if _, err := f.Put(context.Background(), io.LimitReader(zeroReader{}, size), src); err != nil {
+		t.Fatal(err)
+	}
+	mu.Lock()
+	defer mu.Unlock()
+	if !completed || total != size || parts < 2 {
+		t.Fatalf("completed=%v, uploaded=%d, parts=%d", completed, total, parts)
+	}
+}
+
+func TestProvisionBucketCredential(t *testing.T) {
+	const account = "023e105f4ecef8ad9ca31a8372d0c353"
+	const resource = "com.cloudflare.edge.r2.bucket." + account + "_default_lockling-test"
+	server := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, req *http.Request) {
+		if req.Header.Get("Authorization") != "Bearer mock-oauth" {
+			t.Error("Cloudflare token API did not receive the OAuth bearer")
+		}
+		switch req.Method + " " + req.URL.Path {
+		case "GET /accounts/" + account + "/tokens/permission_groups":
+			_, _ = io.WriteString(w, `{"success":true,"result":[{"id":"only-group","name":"Workers R2 Storage Bucket Item Write"}]}`)
+		case "POST /accounts/" + account + "/tokens":
+			var in struct {
+				Expires  time.Time `json:"expires_on"`
+				Policies []struct {
+					Effect    string
+					Resources map[string]string
+					Groups    []struct{ ID string } `json:"permission_groups"`
+				}
+			}
+			if err := json.NewDecoder(req.Body).Decode(&in); err != nil {
+				t.Error(err)
+				w.WriteHeader(http.StatusBadRequest)
+				return
+			}
+			if len(in.Policies) != 1 || in.Policies[0].Effect != "allow" ||
+				len(in.Policies[0].Resources) != 1 || in.Policies[0].Resources[resource] != "*" ||
+				len(in.Policies[0].Groups) != 1 || in.Policies[0].Groups[0].ID != "only-group" ||
+				time.Until(in.Expires) <= 0 || time.Until(in.Expires) > 8*time.Hour {
+				t.Error("credential policy must grant expiring object access to the chosen bucket only")
+			}
+			_, _ = io.WriteString(w, `{"success":true,"result":{"id":"mock-id","value":"abc"}}`)
+		default:
+			t.Errorf("unexpected token endpoint %s %s", req.Method, req.URL)
+			w.WriteHeader(http.StatusNotFound)
+		}
+	}))
+	defer server.Close()
+	c := NewClient(OAuthConfig("mock-client", "account.read", ""), &oauth2.Token{AccessToken: "mock-oauth"}, nil)
+	c.base = server.URL
+	provider := &bucketCredentials{client: c, account: account, bucket: "lockling-test"}
+	creds, err := provider.Retrieve(context.Background())
+	if err != nil {
+		t.Fatal(err)
+	}
+	const sha256OfABC = "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+	if creds.AccessKeyID != "mock-id" || creds.SecretAccessKey != sha256OfABC || !creds.CanExpire {
+		t.Fatal("S3 credentials did not use the provisioned token's ID, hashed value and expiration")
 	}
 }

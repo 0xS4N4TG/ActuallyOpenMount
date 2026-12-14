@@ -48,7 +48,7 @@ const (
 
 // Backend says where the files are kept.
 type Backend struct {
-	R2        *r2.Client
+	R2        *r2.Bucket
 	R2Account string
 	R2Bucket  string
 
@@ -131,7 +131,7 @@ func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) 
 		return newLocalPurge(f, dir), nil
 	}
 	if b.R2 != nil {
-		return b.R2.Fs(b.R2Account, b.R2Bucket, name, root), nil
+		return b.R2.Fs(name, root), nil
 	}
 	if b.ClientID == "" || b.TokenJSON == "" {
 		return nil, errors.New("not signed in to Google")

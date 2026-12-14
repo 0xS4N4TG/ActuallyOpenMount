@@ -7,11 +7,14 @@ import (
 	"fmt"
 	"io"
 	"net/http"
-	"net/url"
 	"path"
 	"strings"
 	"time"
 
+	"github.com/aws/aws-sdk-go-v2/aws"
+	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
+	"github.com/aws/aws-sdk-go-v2/service/s3"
+	"github.com/aws/smithy-go"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
 )
@@ -19,19 +22,48 @@ import (
 // Directory markers let Finder keep empty folders in an object store.
 const directoryMarker = ".lockling-dir"
 
+type Bucket struct {
+	client *s3.Client
+	name   string
+}
+
+func (c *Client) OpenBucket(ctx context.Context, account, bucket string) (*Bucket, error) {
+	if !accountID.MatchString(account) || !bucketName.MatchString(bucket) {
+		return nil, errors.New("invalid Cloudflare account or bucket")
+	}
+	provider := &bucketCredentials{client: c, account: account, bucket: bucket}
+	b := newBucket(bucket, "https://"+account+".r2.cloudflarestorage.com", provider)
+	_, err := b.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
+		Bucket: &b.name, MaxKeys: aws.Int32(1),
+	})
+	if err != nil {
+		return nil, err
+	}
+	return b, nil
+}
+
+func newBucket(bucket, endpoint string, provider aws.CredentialsProvider) *Bucket {
+	client := s3.New(s3.Options{
+		Region: "auto", UsePathStyle: true, BaseEndpoint: aws.String(endpoint),
+		Credentials: aws.NewCredentialsCache(provider, func(o *aws.CredentialsCacheOptions) {
+			o.ExpiryWindow = 5 * time.Minute
+		}),
+		HTTPClient:                 &http.Client{CheckRedirect: refuseRedirect},
+		RequestChecksumCalculation: aws.RequestChecksumCalculationWhenRequired,
+		ResponseChecksumValidation: aws.ResponseChecksumValidationWhenRequired,
+	})
+	return &Bucket{client: client, name: bucket}
+}
+
 type filesystem struct {
-	client   *Client
-	endpoint string
+	bucket   *Bucket
 	name     string
 	root     string
 	features *fs.Features
 }
 
-func (c *Client) Fs(account, bucket, name, root string) fs.Fs {
-	f := &filesystem{
-		client: c, endpoint: "/accounts/" + account + "/r2/buckets/" + bucket + "/objects",
-		name: name, root: root,
-	}
+func (b *Bucket) Fs(name, root string) fs.Fs {
+	f := &filesystem{bucket: b, name: name, root: root}
 	f.features = (&fs.Features{CanHaveEmptyDirectories: true}).Fill(context.Background(), f)
 	return f
 }
@@ -43,87 +75,68 @@ func (f *filesystem) Precision() time.Duration { return fs.ModTimeNotSupported }
 func (f *filesystem) Hashes() hash.Set         { return hash.Set(hash.MD5) }
 func (f *filesystem) Features() *fs.Features   { return f.features }
 
-type objectInfo struct {
-	Key      string    `json:"key"`
-	ETag     string    `json:"etag"`
-	Size     int64     `json:"size"`
-	Modified time.Time `json:"last_modified"`
-}
-
-func (f *filesystem) list(ctx context.Context, query url.Values, visit func(response[[]objectInfo])) error {
-	for {
-		res, err := f.client.request(ctx, http.MethodGet, f.endpoint+"?"+query.Encode(), nil, 0, nil)
-		if err != nil {
-			return err
-		}
-		out, err := readJSON[[]objectInfo](res)
-		if err != nil {
-			return err
-		}
-		visit(out)
-		if !out.Info.Truncated {
-			return nil
-		}
-		if out.Info.Cursor == "" || out.Info.Cursor == query.Get("cursor") {
-			return errors.New("Cloudflare R2 returned an invalid listing cursor")
-		}
-		query.Set("cursor", out.Info.Cursor)
-	}
-}
+func (f *filesystem) key(remote string) string { return path.Join(f.root, remote) }
 
 func (f *filesystem) List(ctx context.Context, dir string) (fs.DirEntries, error) {
-	prefix := path.Join(f.root, dir) + "/"
+	prefix := f.key(dir) + "/"
+	input := &s3.ListObjectsV2Input{
+		Bucket: &f.bucket.name, Prefix: &prefix, Delimiter: aws.String("/"),
+	}
 	var entries fs.DirEntries
-	dirs := make(map[string]bool)
 	exists := dir == ""
-	err := f.list(ctx, url.Values{"prefix": {prefix}, "delimiter": {"/"}}, func(out response[[]objectInfo]) {
-		for _, key := range out.Info.Delimited {
-			name, ok := strings.CutPrefix(strings.TrimSuffix(key, "/"), prefix)
-			if ok && name != "" && !strings.Contains(name, "/") && !dirs[name] {
-				dirs[name] = true
+	for {
+		page, err := f.bucket.client.ListObjectsV2(ctx, input)
+		if err != nil {
+			return nil, err
+		}
+		for _, group := range page.CommonPrefixes {
+			name, ok := strings.CutPrefix(strings.TrimSuffix(aws.ToString(group.Prefix), "/"), prefix)
+			if ok && validEntry(name) {
 				entries = append(entries, fs.NewDir(path.Join(dir, name), time.Time{}))
 				exists = true
 			}
 		}
-		for _, item := range out.Result {
-			name, ok := strings.CutPrefix(item.Key, prefix)
-			if !ok || name == "" || strings.Contains(name, "/") {
+		for _, item := range page.Contents {
+			name, ok := strings.CutPrefix(aws.ToString(item.Key), prefix)
+			if !ok || !validEntry(name) {
 				continue
 			}
 			exists = true
 			if name != directoryMarker {
-				entries = append(entries, &object{f: f, remote: path.Join(dir, name), info: item})
+				entries = append(entries, &object{
+					f: f, remote: path.Join(dir, name), size: aws.ToInt64(item.Size),
+					etag: aws.ToString(item.ETag), modified: aws.ToTime(item.LastModified),
+				})
 			}
 		}
-	})
-	if err == nil && !exists {
-		err = fs.ErrorDirNotFound
+		if !aws.ToBool(page.IsTruncated) {
+			break
+		}
+		next := aws.ToString(page.NextContinuationToken)
+		if next == "" || next == aws.ToString(input.ContinuationToken) {
+			return nil, errors.New("Cloudflare R2 returned an invalid listing cursor")
+		}
+		input.ContinuationToken = page.NextContinuationToken
 	}
-	return entries, err
+	if !exists {
+		return nil, fs.ErrorDirNotFound
+	}
+	return entries, nil
+}
+
+func validEntry(name string) bool {
+	return name != "" && name != "." && name != ".." && !strings.Contains(name, "/")
 }
 
 func (f *filesystem) NewObject(ctx context.Context, remote string) (fs.Object, error) {
-	key := path.Join(f.root, remote)
-	res, err := f.client.request(ctx, http.MethodGet, f.endpoint+"?"+url.Values{
-		"prefix": {key}, "per_page": {"1"},
-	}.Encode(), nil, 0, nil)
+	out, err := f.bucket.client.HeadObject(ctx, &s3.HeadObjectInput{
+		Bucket: &f.bucket.name, Key: aws.String(f.key(remote)),
+	})
 	if err != nil {
-		return nil, err
+		return nil, objectError(err)
 	}
-	out, err := readJSON[[]objectInfo](res)
-	if err != nil {
-		return nil, err
-	}
-	if len(out.Result) == 0 || out.Result[0].Key != key {
-		return nil, fs.ErrorObjectNotFound
-	}
-	return &object{f: f, remote: remote, info: out.Result[0]}, nil
-}
-
-func (f *filesystem) objectURL(remote string) string {
-	// Cloudflare expects path separators literally, with reserved key bytes escaped.
-	key := url.URL{Path: "/" + path.Join(f.root, remote)}
-	return f.endpoint + key.EscapedPath()
+	return &object{f: f, remote: remote, size: aws.ToInt64(out.ContentLength),
+		etag: aws.ToString(out.ETag), modified: aws.ToTime(out.LastModified)}, nil
 }
 
 func (f *filesystem) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, options ...fs.OpenOption) (fs.Object, error) {
@@ -135,11 +148,10 @@ func (f *filesystem) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, o
 }
 
 func (f *filesystem) Mkdir(ctx context.Context, dir string) error {
-	res, err := f.upload(ctx, path.Join(dir, directoryMarker), strings.NewReader(""), 0)
-	if err != nil {
-		return err
-	}
-	_, err = readJSON[jsonUpload](res)
+	_, err := f.bucket.client.PutObject(ctx, &s3.PutObjectInput{
+		Bucket: &f.bucket.name, Key: aws.String(f.key(path.Join(dir, directoryMarker))),
+		Body: strings.NewReader(""),
+	})
 	return err
 }
 
@@ -151,53 +163,40 @@ func (f *filesystem) Rmdir(ctx context.Context, dir string) error {
 	if len(entries) != 0 {
 		return fs.ErrorDirectoryNotEmpty
 	}
-	err = f.remove(ctx, path.Join(dir, directoryMarker))
-	if errors.Is(err, fs.ErrorObjectNotFound) {
-		return nil
-	}
-	return err
-}
-
-func (f *filesystem) upload(ctx context.Context, remote string, in io.Reader, size int64) (*http.Response, error) {
-	if size < 0 || size > MaxObjectSize {
-		return nil, ErrObjectTooLarge
-	}
-	return f.client.request(ctx, http.MethodPut, f.objectURL(remote), in, size,
-		http.Header{"Content-Type": {"application/octet-stream"}})
+	return f.remove(ctx, path.Join(dir, directoryMarker))
 }
 
 func (f *filesystem) remove(ctx context.Context, remote string) error {
-	res, err := f.client.request(ctx, http.MethodDelete, f.objectURL(remote), nil, 0, nil)
-	if err != nil {
-		return objectError(err)
-	}
-	defer res.Body.Close()
-	if res.StatusCode == http.StatusNoContent {
-		return nil
-	}
-	_, err = readJSON[any](res)
-	return err
+	_, err := f.bucket.client.DeleteObject(ctx, &s3.DeleteObjectInput{
+		Bucket: &f.bucket.name, Key: aws.String(f.key(remote)),
+	})
+	return objectError(err)
 }
 
 func objectError(err error) error {
-	var failure *apiError
-	if errors.As(err, &failure) && failure.status == http.StatusNotFound {
-		return fs.ErrorObjectNotFound
+	var failure smithy.APIError
+	if errors.As(err, &failure) {
+		switch failure.ErrorCode() {
+		case "NoSuchKey", "NotFound":
+			return fs.ErrorObjectNotFound
+		}
 	}
 	return err
 }
 
 type object struct {
-	f      *filesystem
-	remote string
-	info   objectInfo
+	f        *filesystem
+	remote   string
+	size     int64
+	etag     string
+	modified time.Time
 }
 
 func (o *object) Remote() string                              { return o.remote }
 func (o *object) String() string                              { return o.remote }
 func (o *object) Fs() fs.Info                                 { return o.f }
-func (o *object) Size() int64                                 { return o.info.Size }
-func (o *object) ModTime(context.Context) time.Time           { return o.info.Modified }
+func (o *object) Size() int64                                 { return o.size }
+func (o *object) ModTime(context.Context) time.Time           { return o.modified }
 func (o *object) Storable() bool                              { return true }
 func (o *object) SetModTime(context.Context, time.Time) error { return fs.ErrorCantSetModTime }
 
@@ -205,70 +204,63 @@ func (o *object) Hash(_ context.Context, typ hash.Type) (string, error) {
 	if typ != hash.MD5 {
 		return "", hash.ErrUnsupported
 	}
-	sum, err := hex.DecodeString(o.info.ETag)
+	etag := strings.Trim(o.etag, "\"")
+	sum, err := hex.DecodeString(etag)
 	if err != nil || len(sum) != 16 {
 		return "", nil
 	}
-	return strings.ToLower(o.info.ETag), nil
+	return strings.ToLower(etag), nil
 }
 
 func (o *object) Open(ctx context.Context, options ...fs.OpenOption) (io.ReadCloser, error) {
+	input := &s3.GetObjectInput{Bucket: &o.f.bucket.name, Key: aws.String(o.f.key(o.remote))}
 	options = append([]fs.OpenOption(nil), options...)
 	fs.FixRangeOption(options, o.Size())
-	headers := make(http.Header)
-	var start int64
-	limit := int64(-1)
 	for _, option := range options {
-		if key, value := option.Header(); key != "" {
-			headers.Set(key, value)
-		}
 		if r, ok := option.(*fs.RangeOption); ok {
-			start, limit = r.Decode(o.Size())
+			start, limit := r.Decode(o.Size())
+			if limit == 0 || start >= o.Size() {
+				return io.NopCloser(strings.NewReader("")), nil
+			}
+			_, value := r.Header()
+			input.Range = &value
 		}
 	}
-	if limit == 0 || (o.Size() > 0 && start >= o.Size()) {
-		return io.NopCloser(strings.NewReader("")), nil
-	}
-	res, err := o.f.client.request(ctx, http.MethodGet, o.f.objectURL(o.remote), nil, 0, headers)
+	out, err := o.f.bucket.client.GetObject(ctx, input)
 	if err != nil {
 		return nil, objectError(err)
 	}
-	// The REST API may send the full object even when asked for a range.
-	if res.StatusCode == http.StatusOK && start != 0 {
-		if _, err := io.CopyN(io.Discard, res.Body, start); err != nil {
-			res.Body.Close()
-			return nil, err
-		}
+	if input.Range != nil && out.ContentRange == nil {
+		out.Body.Close()
+		return nil, errors.New("Cloudflare R2 omitted the requested byte range")
 	}
-	if res.StatusCode == http.StatusPartialContent &&
-		!strings.HasPrefix(res.Header.Get("Content-Range"), fmt.Sprintf("bytes %d-", start)) {
-		res.Body.Close()
-		return nil, errors.New("Cloudflare R2 returned the wrong byte range")
-	}
-	if limit < 0 {
-		return res.Body, nil
-	}
-	return struct {
-		io.Reader
-		io.Closer
-	}{io.LimitReader(res.Body, limit), res.Body}, nil
-}
-
-type jsonUpload struct {
-	ETag     string    `json:"etag"`
-	Uploaded time.Time `json:"uploaded"`
+	return out.Body, nil
 }
 
 func (o *object) Update(ctx context.Context, in io.Reader, src fs.ObjectInfo, _ ...fs.OpenOption) error {
-	res, err := o.f.upload(ctx, o.remote, in, src.Size())
-	if err != nil {
-		return err
+	size := src.Size()
+	if size > MaxObjectSize {
+		return ErrObjectTooLarge
 	}
-	out, err := readJSON[jsonUpload](res)
-	if err != nil {
-		return err
+	if size < 0 {
+		return errors.New("Cloudflare R2 needs the encrypted object size before upload")
 	}
-	o.info = objectInfo{Size: src.Size(), ETag: out.Result.ETag, Modified: out.Result.Uploaded}
+	// The encrypted stream is non-seekable. Size the buffers up front so
+	// the uploader stays within R2's limit even for multi-terabyte files.
+	const maxParts = int64(manager.MaxUploadParts)
+	partSize := max(16<<20, (size+maxParts-1)/maxParts)
+	uploader := manager.NewUploader(o.f.bucket.client, func(u *manager.Uploader) {
+		u.PartSize = partSize
+		u.Concurrency = 2
+	})
+	out, err := uploader.Upload(ctx, &s3.PutObjectInput{
+		Bucket: &o.f.bucket.name, Key: aws.String(o.f.key(o.remote)),
+		Body: in, ContentType: aws.String("application/octet-stream"),
+	})
+	if err != nil {
+		return fmt.Errorf("upload encrypted object to R2: %w", err)
+	}
+	o.size, o.etag, o.modified = size, aws.ToString(out.ETag), time.Now()
 	return nil
 }
 

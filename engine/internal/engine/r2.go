@@ -18,6 +18,7 @@ type r2SignIn struct {
 	flow    *auth.Flow
 	session r2.Session
 	backend *storage.Backend
+	client  *r2.Client
 }
 
 func (e *Engine) startR2SignIn() (string, error) {
@@ -39,10 +40,10 @@ func (e *Engine) startR2SignIn() (string, error) {
 	return f.URL, nil
 }
 
-func (e *Engine) newR2Backend(session *r2.Session) *storage.Backend {
+func (e *Engine) newR2Backend(session *r2.Session) (*storage.Backend, *r2.Client) {
 	b := &storage.Backend{TopFolder: e.cfg.TopFolder}
 	conf := r2.OAuthConfig(e.cfg.CloudflareClientID, e.cfg.CloudflareScopes, "")
-	b.R2 = r2.NewClient(conf, &session.Token, func(token oauth2.Token) {
+	client := r2.NewClient(conf, &session.Token, func(token oauth2.Token) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
 		session.Token = token
@@ -52,7 +53,7 @@ func (e *Engine) newR2Backend(session *r2.Session) *storage.Backend {
 			e.tokenGen++
 		}
 	})
-	return b
+	return b, client
 }
 
 func (e *Engine) r2Accounts(ctx context.Context) ([]r2.Account, error) {
@@ -78,9 +79,9 @@ func (e *Engine) r2Accounts(ctx context.Context) ([]r2.Account, error) {
 	}
 	if signIn.backend == nil {
 		signIn.session.Token = token
-		signIn.backend = e.newR2Backend(&signIn.session)
+		signIn.backend, signIn.client = e.newR2Backend(&signIn.session)
 	}
-	client := signIn.backend.R2
+	client := signIn.client
 	e.mu.Unlock()
 	return client.Accounts(ctx)
 }
@@ -99,7 +100,7 @@ func (e *Engine) r2Buckets(ctx context.Context, account string) ([]string, error
 	if err != nil {
 		return nil, err
 	}
-	return signIn.backend.R2.Buckets(ctx, account)
+	return signIn.client.Buckets(ctx, account)
 }
 
 func (e *Engine) selectR2Bucket(ctx context.Context, account r2.Account, bucket string) (string, *cloud.Account, error) {
@@ -108,7 +109,8 @@ func (e *Engine) selectR2Bucket(ctx context.Context, account r2.Account, bucket 
 		return "", nil, err
 	}
 	b := signIn.backend
-	if err := b.R2.VerifyBucket(ctx, account.ID, bucket); err != nil {
+	store, err := signIn.client.OpenBucket(ctx, account.ID, bucket)
+	if err != nil {
 		return "", nil, fmt.Errorf("couldn't open the R2 bucket: %w", err)
 	}
 	e.mu.Lock()
@@ -118,6 +120,7 @@ func (e *Engine) selectR2Bucket(ctx context.Context, account r2.Account, bucket 
 	}
 	signIn.session.Account = account
 	signIn.session.Bucket = bucket
+	b.R2 = store
 	acct := e.installR2Session(b, &signIn.session)
 	e.r2SignIn, e.flow = nil, nil
 	return e.token, acct, nil
@@ -143,8 +146,9 @@ func (e *Engine) openR2Session(ctx context.Context, raw string) (*cloud.Account,
 	}
 	e.mu.Unlock()
 
-	b := e.newR2Backend(&session)
-	if err := b.R2.VerifyBucket(ctx, session.Account.ID, session.Bucket); err != nil {
+	b, client := e.newR2Backend(&session)
+	store, err := client.OpenBucket(ctx, session.Account.ID, session.Bucket)
+	if err != nil {
 		return nil, fmt.Errorf("couldn't open the R2 bucket: %w", err)
 	}
 	e.mu.Lock()
@@ -152,6 +156,7 @@ func (e *Engine) openR2Session(ctx context.Context, raw string) (*cloud.Account,
 	if e.backend != nil {
 		return nil, badRequest{errors.New("sign out before connecting a different storage provider")}
 	}
+	b.R2 = store
 	return e.installR2Session(b, &session), nil
 }
 

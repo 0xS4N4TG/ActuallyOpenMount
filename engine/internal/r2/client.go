@@ -1,4 +1,4 @@
-// Package r2 connects Lockling to Cloudflare's R2 REST API using OAuth.
+// Package r2 connects Lockling to Cloudflare R2 using OAuth and S3.
 package r2
 
 import (
@@ -20,12 +20,12 @@ const (
 	apiURL          = "https://api.cloudflare.com/client/v4"
 	CallbackAddress = "127.0.0.1:8976"
 	CallbackPath    = "/cloudflare/callback"
-	// MaxObjectSize is the REST API's single-object upload limit in bytes.
-	MaxObjectSize = 300_000_000
+	// MaxObjectSize is the maximum size of an encrypted R2 object.
+	MaxObjectSize = (5 << 40) - (5 << 30)
 )
 
 var (
-	ErrObjectTooLarge = errors.New("Cloudflare R2 supports up to 300 MB per encrypted object")
+	ErrObjectTooLarge = errors.New("Cloudflare R2 supports up to 4.995 TiB per encrypted object")
 	accountID         = regexp.MustCompile(`^[a-f0-9]{32}$`)
 	bucketName        = regexp.MustCompile(`^[a-z0-9][a-z0-9-]{1,62}[a-z0-9]$`)
 )
@@ -67,6 +67,7 @@ func NewClient(config *oauth2.Config, token *oauth2.Token, onRefresh func(oauth2
 	return &Client{base: apiURL, http: &http.Client{
 		Transport:     &oauth2.Transport{Source: oauth2.ReuseTokenSource(&initial, &source)},
 		CheckRedirect: refuseRedirect,
+		Timeout:       30 * time.Second,
 	}}
 }
 
@@ -107,28 +108,19 @@ type response[T any] struct {
 	Result  T                    `json:"result"`
 	Errors  []struct{ Code int } `json:"errors"`
 	Info    struct {
-		Cursor     string   `json:"cursor"`
-		Delimited  []string `json:"delimited"`
-		Truncated  bool     `json:"is_truncated"`
-		TotalPages int      `json:"total_pages"`
+		Cursor     string `json:"cursor"`
+		TotalPages int    `json:"total_pages"`
 	} `json:"result_info"`
 }
 
-func (c *Client) request(ctx context.Context, method, endpoint string, body io.Reader, size int64, headers http.Header) (*http.Response, error) {
+func (c *Client) request(ctx context.Context, method, endpoint string, body io.Reader) (*http.Response, error) {
 	req, err := http.NewRequestWithContext(ctx, method, c.base+endpoint, body)
 	if err != nil {
 		return nil, err
 	}
 	if body != nil {
-		req.ContentLength = size
-		if size == 0 {
-			req.Body = http.NoBody
-		}
+		req.Header.Set("Content-Type", "application/json")
 	}
-	if headers != nil {
-		req.Header = headers.Clone()
-	}
-	req.Header.Set("Accept-Encoding", "identity")
 	res, err := c.http.Do(req)
 	if err != nil {
 		return nil, err
@@ -161,7 +153,7 @@ func readJSON[T any](res *http.Response) (response[T], error) {
 func (c *Client) Accounts(ctx context.Context) ([]Account, error) {
 	var accounts []Account
 	for page := 1; ; page++ {
-		res, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/accounts?per_page=50&page=%d", page), nil, 0, nil)
+		res, err := c.request(ctx, http.MethodGet, fmt.Sprintf("/accounts?per_page=50&page=%d", page), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -183,7 +175,7 @@ func (c *Client) Buckets(ctx context.Context, account string) ([]string, error) 
 	var buckets []string
 	query := url.Values{"per_page": {"100"}}
 	for {
-		res, err := c.request(ctx, http.MethodGet, "/accounts/"+account+"/r2/buckets?"+query.Encode(), nil, 0, nil)
+		res, err := c.request(ctx, http.MethodGet, "/accounts/"+account+"/r2/buckets?"+query.Encode(), nil)
 		if err != nil {
 			return nil, err
 		}
@@ -204,13 +196,4 @@ func (c *Client) Buckets(ctx context.Context, account string) ([]string, error) 
 		}
 		query.Set("cursor", out.Info.Cursor)
 	}
-}
-
-func (c *Client) VerifyBucket(ctx context.Context, account, bucket string) error {
-	if !accountID.MatchString(account) || !bucketName.MatchString(bucket) {
-		return errors.New("invalid Cloudflare account or bucket")
-	}
-	backend := c.Fs(account, bucket, "r2", "Sealdrive")
-	_, err := backend.List(ctx, "")
-	return err
 }
