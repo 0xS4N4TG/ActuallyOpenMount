@@ -83,7 +83,7 @@ export function PrivacySection() {
         <div className="head">
           <h2>Google stores your files without being able to read them</h2>
           <p className="lead">
-            Your key is made on your Mac. {BRAND.name} has no servers, so nothing passes through the developer either.{" "}
+            Your key is made on your Mac. Your files never pass through the developer: the only server of ours is a tiny service that holds half of each share link's key until the link expires.{" "}
             <a className="tlink" href="/privacy" style={{ color: "var(--p-ink)" }}>Read the privacy policy</a>.
           </p>
         </div>

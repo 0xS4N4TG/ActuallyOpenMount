@@ -405,3 +405,17 @@ footer.closing.slim{padding-top:24px;border-top:1px solid var(--p-line)}
 .steps{grid-template-columns:repeat(2,minmax(0,1fr))}
 @media(min-width:1180px){.steps{grid-template-columns:repeat(4,minmax(0,1fr))}}
 @media(max-width:640px){.steps{grid-template-columns:minmax(0,1fr)}}
+
+/* Hand-drawn illustrations (public/illustrations) */
+.illo{display:block;flex:none;user-select:none;-webkit-user-drag:none}
+.copy h3 .illo{width:52px;height:52px;margin:-12px -4px -12px -6px}
+.stephead{display:flex;align-items:center;justify-content:space-between;margin-bottom:14px}
+.stephead .num{margin:0}
+.stephead .illo{width:64px;height:64px;margin:-12px -6px -12px 0}
+.keycard img.illo.mk{width:64px;height:64px;margin:-8px auto 4px}
+.node .dot .illo{width:68px;height:68px;transition:transform .25s var(--ease)}
+.node:hover .dot .illo,.node[aria-pressed=true] .dot .illo{transform:rotate(-4deg) scale(1.06)}
+.icons button .illo{width:88%;height:88%;min-width:48px;min-height:48px;transition:transform .25s var(--ease)}
+.icons button:hover .illo,.icons button[aria-pressed=true] .illo{transform:rotate(-4deg) scale(1.06)}
+@media(max-width:760px){.node .dot .illo{width:52px;height:52px}}
+@media(prefers-reduced-motion:reduce){.illo{transition:none!important}.node:hover .dot .illo,.node[aria-pressed=true] .dot .illo,.icons button:hover .illo,.icons button[aria-pressed=true] .illo{transform:none}}

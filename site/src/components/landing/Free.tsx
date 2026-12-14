@@ -12,7 +12,7 @@ const INCL = [
   "Quick search with ⌃⌥O",
   "Expiring share links",
   "One password and a recovery key",
-  "No servers, no account with us",
+  "No account with us, no servers that see your files",
   "Source code you can read",
 ];
 

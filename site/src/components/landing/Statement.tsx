@@ -93,7 +93,7 @@ export function Statement() {
             : TEXT}
         </h2>
         <p className="lead">
-          File contents and file names are encrypted on your Mac before upload. {BRAND.name} has no servers, and Google
+          File contents and file names are encrypted on your Mac before upload. {BRAND.name} has no servers that see your files, and Google
           only ever stores the encrypted copy.
         </p>
       </div>

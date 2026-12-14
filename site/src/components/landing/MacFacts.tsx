@@ -15,7 +15,7 @@ const FACTS: [string, string, string][] = [
   ["clock", "File versions", "Go back to an earlier version of a file."],
   ["search", "Quick search", "Press ⌃⌥O to search your drive from anywhere."],
   ["link", "Expiring share links", "One file or a folder as a .zip. The key sits after the “#”, and links expire after up to 90 days."],
-  ["cloud", "Your Google Drive", "The only place it talks to. There are no servers of ours in between."],
+  ["cloud", "Your Google Drive", "Where your files go. No server of ours sits in between; share links only check a small expiry service."],
   ["stream", "Streams on demand", "Open a big file and only the part you read is downloaded."],
   ["code", "Open source", "GPL-3.0 licensed. Read it, fork it or build it yourself."],
 ];

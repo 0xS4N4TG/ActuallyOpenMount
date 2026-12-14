@@ -21,7 +21,7 @@ function Card({ viz, icon, title, children }: { viz: ReactNode; icon: string; ti
       <div className="viz">{viz}</div>
       <div className="copy">
         <h3>
-          <Illo name={icon} size={44} />
+          <Illo name={icon} size={52} />
           {title}
         </h3>
         <p>{children}</p>

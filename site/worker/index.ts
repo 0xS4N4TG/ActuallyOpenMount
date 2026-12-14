@@ -176,6 +176,12 @@ export default {
         return err(500, "internal error");
       }
     }
+    // Google's site-verification check wants this exact URL with a 200,
+    // but asset routing redirects *.html to the extensionless path.
+    if (url.pathname === "/googledd13dd71a6adf2d0.html") {
+      const r = await env.ASSETS.fetch(new Request(new URL("/googledd13dd71a6adf2d0", url), req));
+      return new Response(r.body, { status: 200, headers: r.headers });
+    }
     return env.ASSETS.fetch(req);
   },
 
