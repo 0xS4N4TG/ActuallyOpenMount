@@ -4,6 +4,7 @@ import (
 	"context"
 	"encoding/json"
 	"errors"
+	"io"
 	"net/http"
 	"os"
 	"path"
@@ -179,6 +180,23 @@ func (b engineBin) Entries(ctx context.Context) ([]fp.BinEntry, error) {
 		out = append(out, fp.BinEntry{DriveID: it.ID, Name: it.Name, Dir: it.IsDir, Size: it.Size, Trashed: it.DeletedAt})
 	}
 	return out, nil
+}
+
+// OpenBin reads a file in the Drive bin and decrypts it.
+func (b engineBin) OpenBin(ctx context.Context, id string) (io.ReadCloser, error) {
+	st, err := b.e.stackOrErr()
+	if err != nil {
+		return nil, err
+	}
+	_, ops, _, err := b.e.session()
+	if err != nil {
+		return nil, err
+	}
+	rc, err := ops.Download(ctx, id)
+	if err != nil {
+		return nil, err
+	}
+	return st.Cipher.DecryptData(rc)
 }
 
 func (b engineBin) Restore(ctx context.Context, id string) error {

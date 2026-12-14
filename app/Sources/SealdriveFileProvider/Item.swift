@@ -57,8 +57,11 @@ final class FPItem: NSObject, NSFileProviderItem {
             return [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems]
         }
         if inTrash {
-            // Put Back (move out) or delete for good.
-            return [.allowsReparenting, .allowsDeleting]
+            // Put Back (move out), delete for good, and read: Quick Look
+            // and opening a file from Finder's Trash (the engine reads bin
+            // items by Drive ID).
+            return data.dir ? [.allowsReparenting, .allowsDeleting, .allowsContentEnumerating]
+                            : [.allowsReading, .allowsReparenting, .allowsDeleting]
         }
         if data.dir {
             return [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming,

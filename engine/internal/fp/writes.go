@@ -32,6 +32,12 @@ type Bin interface {
 	DeleteForever(ctx context.Context, driveID string) error
 }
 
+// BinReader is an optional Bin that can read a file in the bin, decrypted.
+// Items in the bin have no path, so they can't be read through the VFS.
+type BinReader interface {
+	OpenBin(ctx context.Context, driveID string) (io.ReadCloser, error)
+}
+
 // BinEntry is one item in the Drive bin.
 type BinEntry struct {
 	DriveID string
@@ -182,6 +188,7 @@ func (t *Tree) CreateFile(ctx context.Context, parent, name string, body io.Read
 		name = t.conflictName(dir.Path, name)
 	}
 	p := join(dir.Path, name)
+	delete(t.tomb, p) // a new item at a just-deleted path is real
 	if err := t.writeFile(p, body, size, mod); err != nil {
 		return nil, err
 	}
@@ -212,6 +219,7 @@ func (t *Tree) WriteContent(ctx context.Context, id, base string, body io.Reader
 	if base != "" && base != cur.ContentVersion {
 		name := t.conflictName(dir.Path, cur.Name)
 		p := join(dir.Path, name)
+		delete(t.tomb, p) // a new item at a just-deleted path is real
 		if err := t.writeFile(p, body, size, mod); err != nil {
 			return nil, nil, err
 		}
@@ -248,6 +256,7 @@ func (t *Tree) MakeDir(ctx context.Context, parent, name string) (*Record, error
 		return nil, err
 	}
 	p := join(dir.Path, name)
+	delete(t.tomb, p) // a new item at a just-deleted path is real
 	if n, err := t.V.Stat(p); err == nil {
 		if !n.IsDir() {
 			return nil, ErrExists
@@ -373,24 +382,50 @@ func removeTree(v *vfs.VFS, p string) error {
 func (t *Tree) Trash(ctx context.Context, id string) error {
 	t.mu.Lock()
 	t.writeGen++ // a sync listing taken before this is stale
-	defer t.mu.Unlock()
 	cur, err := t.S.Get(id)
 	if err != nil {
+		t.mu.Unlock()
 		return err
 	}
 	if cur.Parent == TrashID {
+		t.mu.Unlock()
 		return nil
 	}
-	if err := removeTree(t.V, cur.Path); err != nil && !errors.Is(err, vfs.ENOENT) {
-		return err
-	}
-	return t.S.db.Update(func(tx *bolt.Tx) error {
+	p := cur.Path
+	err = t.S.db.Update(func(tx *bolt.Tx) error {
 		r, err := getRecord(tx, id)
 		if err != nil {
 			return err
 		}
 		return toBin(tx, r, t.now())
 	})
+	if err == nil {
+		t.tomb[p] = time.Now().Add(tombFor)
+	}
+	t.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	// Drive work happens without mu: deleting a big folder is one network
+	// call per item, and every Finder request needs mu.
+	return t.removeRemote(p)
+}
+
+// tombFor is how long a deleted path stays hidden from listings while
+// Drive catches up.
+const tombFor = 2 * time.Minute
+
+// removeRemote deletes p from the drive. If that fails, the tombstone is
+// lifted so the next listing shows the item again (safer than losing it).
+func (t *Tree) removeRemote(p string) error {
+	err := removeTree(t.V, p)
+	if err != nil && !errors.Is(err, vfs.ENOENT) {
+		t.mu.Lock()
+		delete(t.tomb, p)
+		t.mu.Unlock()
+		return err
+	}
+	return nil
 }
 
 // toBin moves a record under the bin, dropping what was inside it.
@@ -445,17 +480,22 @@ func (t *Tree) Delete(ctx context.Context, id, base string) error {
 	}
 	t.mu.Lock()
 	t.writeGen++ // a sync listing taken before this is stale
-	defer t.mu.Unlock()
-	if err := removeTree(t.V, cur.Path); err != nil && !errors.Is(err, vfs.ENOENT) {
-		return err
-	}
-	return t.S.db.Update(func(tx *bolt.Tx) error {
+	p := cur.Path
+	err = t.S.db.Update(func(tx *bolt.Tx) error {
 		r, err := getRecord(tx, id)
 		if err != nil {
 			return nil
 		}
 		return remove(tx, r)
 	})
+	if err == nil {
+		t.tomb[p] = time.Now().Add(tombFor)
+	}
+	t.mu.Unlock()
+	if err != nil {
+		return err
+	}
+	return t.removeRemote(p)
 }
 
 func (t *Tree) restore(ctx context.Context, cur *Record, parent, name string) (*Record, error) {
@@ -498,16 +538,26 @@ func (t *Tree) SyncBin(ctx context.Context) error {
 	}
 	t.mu.Lock()
 	defer t.mu.Unlock()
+	now := t.now()
 	return t.S.db.Update(func(tx *bolt.Tx) error {
 		keep := map[string]bool{}
 		for _, e := range entries {
 			if e.DriveID == "" {
 				continue
 			}
+			// Google reports no trash time for My Drive: keep the time
+			// this Mac recorded, or first saw the item in the bin.
+			known := !e.Trashed.IsZero()
 			if id := tx.Bucket(bDrive).Get([]byte(e.DriveID)); id != nil {
 				r, err := getRecord(tx, string(id))
 				if err == nil {
 					keep[r.ID] = true
+					if !known {
+						e.Trashed = r.Trashed
+						if e.Trashed.IsZero() {
+							e.Trashed = now
+						}
+					}
 					if r.Parent != TrashID {
 						if err := toBin(tx, r, e.Trashed); err != nil {
 							return err
@@ -528,6 +578,9 @@ func (t *Tree) SyncBin(ctx context.Context) error {
 					}
 					continue
 				}
+			}
+			if !known {
+				e.Trashed = now
 			}
 			r := &Record{ID: newID(), Parent: TrashID, Name: e.Name, Dir: e.Dir, Size: e.Size, ModTime: e.Trashed,
 				DriveID: e.DriveID, Gen: 1, Trashed: e.Trashed}

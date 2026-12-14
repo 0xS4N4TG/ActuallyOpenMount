@@ -617,3 +617,48 @@ func TestSlowSyncDoesNotBlockOrUndoWrites(t *testing.T) {
 		t.Fatal("file saved during the sync was removed by the stale listing")
 	}
 }
+
+// Drive can still list a file for a moment after it was deleted here (the
+// Drive delete runs after the local one). A sync in that window must not
+// bring the file back.
+func TestDeletedItemNotResurrectedBySlowDrive(t *testing.T) {
+	e := newEnv(t)
+	var made struct{ Item *Item }
+	if code, _, b := e.do("PUT", "/fp/content", url.Values{"parent": {RootID}, "name": {"gone.txt"}}, strings.NewReader("bye"), nil, &made); code != 200 {
+		t.Fatalf("create: %d %s", code, b)
+	}
+	stale := entry{Name: "gone.txt", Size: 3, ModTime: time.Now()}
+	real := e.tree.list
+	e.tree.listFn = func(ctx context.Context, p string) ([]entry, error) {
+		out, err := real(ctx, p)
+		if p == "" && byEntry(out, "gone.txt") == nil {
+			out = append(out, stale) // Drive hasn't caught up yet
+		}
+		return out, err
+	}
+	if code, _, b := e.do("POST", "/fp/delete", url.Values{"id": {made.Item.ID}}, nil, nil, nil); code != 200 {
+		t.Fatalf("delete: %d %s", code, b)
+	}
+	if err := e.tree.SyncAll(context.Background()); err != nil {
+		t.Fatal(err)
+	}
+	if byName(e.children(RootID), "gone.txt") != nil {
+		t.Fatal("deleted file came back from a lagging Drive listing")
+	}
+	// Creating a new file with the same name afterwards is real.
+	if code, _, b := e.do("PUT", "/fp/content", url.Values{"parent": {RootID}, "name": {"gone.txt"}}, strings.NewReader("new"), nil, nil); code != 200 {
+		t.Fatalf("re-create: %d %s", code, b)
+	}
+	if byName(e.children(RootID), "gone.txt") == nil {
+		t.Fatal("a new file at a just-deleted name was hidden")
+	}
+}
+
+func byEntry(es []entry, name string) *entry {
+	for i := range es {
+		if es[i].Name == name {
+			return &es[i]
+		}
+	}
+	return nil
+}

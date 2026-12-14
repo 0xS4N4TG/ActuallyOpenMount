@@ -250,6 +250,10 @@ func (h *handler) getContent(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
+	if !rec.Dir && rec.Parent == TrashID {
+		h.binContent(w, r, t, rec)
+		return
+	}
 	if rec.Dir || rec.Parent == TrashID {
 		h.fail(w, fmt.Errorf("%w: not a file in the drive", ErrNoSuchItem))
 		return
@@ -335,6 +339,55 @@ func modTime(q string) time.Time {
 		return t
 	}
 	return time.Time{}
+}
+
+// binContent serves a file in the bin (Finder's Trash: Quick Look, open,
+// copy out). Ranges are served by reading up to the start, as the bin is
+// rarely read and Drive gives no random access to encrypted files here.
+func (h *handler) binContent(w http.ResponseWriter, r *http.Request, t *Tree, rec *Record) {
+	br, ok := t.opt.Bin.(BinReader)
+	if !ok || rec.DriveID == "" {
+		h.fail(w, fmt.Errorf("%w: this item in the bin can't be read from here", ErrNoSuchItem))
+		return
+	}
+	size := rec.Size
+	start, end, partial := int64(0), size-1, false
+	if size > 0 {
+		var err error
+		start, end, partial, err = parseRange(r.Header.Get("Range"), size)
+		if err != nil {
+			w.Header().Set("Content-Range", fmt.Sprintf("bytes */%d", size))
+			w.WriteHeader(http.StatusRequestedRangeNotSatisfiable)
+			return
+		}
+	}
+	rc, err := br.OpenBin(r.Context(), rec.DriveID)
+	if err != nil {
+		h.fail(w, err)
+		return
+	}
+	defer rc.Close()
+	if start > 0 {
+		if _, err := io.CopyN(io.Discard, rc, start); err != nil {
+			h.fail(w, err)
+			return
+		}
+	}
+	w.Header().Set("X-Sealdrive-Content-Version", rec.ContentVersion)
+	w.Header().Set("Accept-Ranges", "bytes")
+	w.Header().Set("Content-Type", "application/octet-stream")
+	want := int64(0)
+	if size > 0 {
+		want = end - start + 1
+	}
+	w.Header().Set("Content-Length", strconv.FormatInt(want, 10))
+	if partial {
+		w.Header().Set("Content-Range", fmt.Sprintf("bytes %d-%d/%d", start, end, size))
+		w.WriteHeader(http.StatusPartialContent)
+	} else {
+		w.WriteHeader(http.StatusOK)
+	}
+	_, _ = io.CopyN(w, rc, want)
 }
 
 func (h *handler) putContent(w http.ResponseWriter, r *http.Request) {

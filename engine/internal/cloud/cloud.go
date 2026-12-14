@@ -68,6 +68,9 @@ type Ops interface {
 	Publish(ctx context.Context, fileID string) error
 	// Remove deletes a file for good, bin or not (expired share copies).
 	Remove(ctx context.Context, fileID string) error
+	// Download reads a file's stored (encrypted) bytes by ID; it works for
+	// files in the bin, which have no path in the drive.
+	Download(ctx context.Context, fileID string) (io.ReadCloser, error)
 }
 
 // OAuthConfig returns the Google OAuth settings for a desktop client.
@@ -214,6 +217,15 @@ func (d *Drive) Publish(ctx context.Context, fileID string) error {
 	return err
 }
 
+// Download reads a file's bytes by ID, trashed or not.
+func (d *Drive) Download(ctx context.Context, fileID string) (io.ReadCloser, error) {
+	resp, err := d.svc.Files.Get(fileID).Context(ctx).Download()
+	if err != nil {
+		return nil, err
+	}
+	return resp.Body, nil
+}
+
 // Remove deletes a file permanently.
 func (d *Drive) Remove(ctx context.Context, fileID string) error {
 	err := d.svc.Files.Delete(fileID).Context(ctx).Do()
@@ -310,6 +322,10 @@ func (Local) PruneRevisions(context.Context, string) error { return nil }
 func (Local) Publish(context.Context, string) error { return nil }
 
 func (Local) Remove(context.Context, string) error { return nil }
+
+func (Local) Download(context.Context, string) (io.ReadCloser, error) {
+	return nil, errors.New("reading items in the bin needs Google Drive")
+}
 
 // OpenRevision is not supported locally.
 func (Local) OpenRevision(context.Context, string, string) (io.ReadCloser, error) {

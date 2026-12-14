@@ -25,13 +25,17 @@ type Tree struct {
 	// writeGen counts local writes (under mu). A sync lists Drive without
 	// holding mu, then applies only if no write happened meanwhile.
 	writeGen uint64
-	opt      Options
-	listFn   func(ctx context.Context, p string) ([]entry, error) // tests
+	// tomb holds paths deleted locally whose Drive delete may not have
+	// finished; listings skip them until the deadline so a sync can't
+	// bring a just-deleted item back (under mu).
+	tomb   map[string]time.Time
+	opt    Options
+	listFn func(ctx context.Context, p string) ([]entry, error) // tests
 }
 
 // NewTree ties a store to a VFS.
 func NewTree(s *Store, v *vfs.VFS) *Tree {
-	return &Tree{S: s, V: v, listed: map[string]bool{}}
+	return &Tree{S: s, V: v, listed: map[string]bool{}, tomb: map[string]time.Time{}}
 }
 
 // entry is one child as listed from the VFS.
@@ -99,6 +103,22 @@ func nodeEntry(ctx context.Context, n vfs.Node) entry {
 		}
 	}
 	return e
+}
+
+// buried says whether p (or a folder above it) was just deleted here.
+// Call with mu held.
+func (t *Tree) buried(p string) bool {
+	now := time.Now()
+	for q, until := range t.tomb {
+		if now.After(until) {
+			delete(t.tomb, q)
+			continue
+		}
+		if p == q || strings.HasPrefix(p, q+"/") {
+			return true
+		}
+	}
+	return false
 }
 
 // Junk reports macOS litter that shouldn't show in Finder or count as
@@ -270,6 +290,9 @@ func (t *Tree) apply(batch []listing) ([]string, error) {
 			keep[dir.ID] = map[string]bool{}
 			kids := tx.Bucket(bKids).Bucket([]byte(dir.ID))
 			for _, e := range l.entries {
+				if t.buried(join(dir.Path, e.Name)) {
+					continue // deleted here; Drive may not know yet
+				}
 				var cur *Record
 				if kids != nil {
 					if id := kids.Get([]byte(e.Name)); id != nil {

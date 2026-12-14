@@ -757,6 +757,20 @@ func (e *Engine) eject(wait time.Duration) (int, error) {
 	return left, err
 }
 
+// trashedAt is when the item store recorded a Drive item going to the bin,
+// or now if it has no record (seen for the first time just now).
+func (e *Engine) trashedAt(driveID string) time.Time {
+	e.mu.Lock()
+	s := e.fpStore
+	e.mu.Unlock()
+	if s != nil {
+		if r, err := s.ByDriveID(driveID); err == nil && !r.Trashed.IsZero() {
+			return r.Trashed
+		}
+	}
+	return time.Now().UTC()
+}
+
 func (e *Engine) stackOrErr() (*storage.Stack, error) {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1082,7 +1096,14 @@ func (e *Engine) Trash(ctx context.Context) ([]DeletedItem, error) {
 				size = d
 			}
 		}
-		out = append(out, DeletedItem{ID: it.ID, Name: name, IsDir: it.IsFolder, Size: size, DeletedAt: it.TrashedAt, ExpiresAt: it.TrashedAt.Add(30 * 24 * time.Hour)})
+		// Google fills trashedTime only for shared drives, never for My
+		// Drive. Use when this Mac deleted the item, or when it first saw
+		// it in the bin (the item store keeps both).
+		when := it.TrashedAt
+		if when.IsZero() {
+			when = e.trashedAt(it.ID)
+		}
+		out = append(out, DeletedItem{ID: it.ID, Name: name, IsDir: it.IsFolder, Size: size, DeletedAt: when, ExpiresAt: when.Add(30 * 24 * time.Hour)})
 	}
 	sort.Slice(out, func(i, j int) bool { return out[i].DeletedAt.After(out[j].DeletedAt) })
 	ids := make(map[string]bool, len(out))
