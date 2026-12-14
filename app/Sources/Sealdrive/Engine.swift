@@ -189,26 +189,32 @@ final class EngineClient: @unchecked Sendable {
 
     var isRunning: Bool { process?.isRunning ?? false }
 
-    static var logURL: URL {
-        FileManager.default.homeDirectoryForCurrentUser
-            .appendingPathComponent("Library/Logs/Sealdrive/engine.log")
+    // The engine's messages are kept in memory only, never in a file: they
+    // can name your files. Settings > Copy Diagnostics puts them on the
+    // clipboard when something needs looking into.
+    private let logLock = NSLock()
+    private var logLines: [String] = []
+    private var logPartial = ""
+    private static let logLimit = 600
+
+    var diagnostics: String {
+        logLock.lock(); defer { logLock.unlock() }
+        return (logLines + (logPartial.isEmpty ? [] : [logPartial])).joined(separator: "\n")
     }
 
-    private static func logHandle() -> FileHandle? {
-        let url = logURL
-        let fm = FileManager.default
-        try? fm.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
-        if let size = (try? fm.attributesOfItem(atPath: url.path)[.size]) as? Int, size > 5_000_000 {
-            try? fm.removeItem(at: url)
-        }
-        if !fm.fileExists(atPath: url.path) {
-            // Only you can read it: engine messages can name your files.
-            fm.createFile(atPath: url.path, contents: nil, attributes: [.posixPermissions: 0o600])
-        }
-        try? fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: url.path)
-        let h = try? FileHandle(forWritingTo: url)
-        _ = try? h?.seekToEnd()
-        return h
+    private func appendLog(_ data: Data) {
+        guard !data.isEmpty, let text = String(data: data, encoding: .utf8) else { return }
+        logLock.lock(); defer { logLock.unlock() }
+        var parts = (logPartial + text).components(separatedBy: "\n")
+        logPartial = parts.removeLast()
+        logLines.append(contentsOf: parts)
+        if logLines.count > Self.logLimit { logLines.removeFirst(logLines.count - Self.logLimit) }
+    }
+
+    /// Older versions wrote ~/Library/Logs/Sealdrive/engine.log. Remove it.
+    static func removeOldLogFile() {
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Logs/Sealdrive")
+        try? FileManager.default.removeItem(at: dir)
     }
 
     func start(config: EngineConfig) async throws {
@@ -221,7 +227,12 @@ final class EngineClient: @unchecked Sendable {
         let inPipe = Pipe(), outPipe = Pipe()
         p.standardInput = inPipe
         p.standardOutput = outPipe
-        if let log = Self.logHandle() { p.standardError = log }
+        let errPipe = Pipe()
+        p.standardError = errPipe
+        errPipe.fileHandleForReading.readabilityHandler = { [weak self] h in
+            let d = h.availableData
+            if d.isEmpty { h.readabilityHandler = nil } else { self?.appendLog(d) }
+        }
         p.terminationHandler = { [weak self] proc in
             let code = proc.terminationStatus
             DispatchQueue.main.async { self?.onExit?(code) }
@@ -245,13 +256,15 @@ final class EngineClient: @unchecked Sendable {
                         return port
                     }
                 }
-                throw EngineError(message: "The engine stopped before it was ready. Its log is in ~/Library/Logs/Sealdrive/engine.log.",
+                throw EngineError(message: "Lockling\u{2019}s engine stopped before it was ready. Quit Lockling and open it again.",
                                   kind: "start", status: 0)
             }
             group.addTask {
-                try await Task.sleep(nanoseconds: 30_000_000_000)
+                // The first run on a new Mac can be slow: macOS scans a newly
+                // downloaded program before it runs. Allow two minutes.
+                try await Task.sleep(nanoseconds: 120_000_000_000)
                 p.terminate() // ends the reader above
-                throw EngineError(message: "The engine took too long to start.", kind: "start", status: 0)
+                throw EngineError(message: "Lockling took too long to start. Quit it and open it again.", kind: "start", status: 0)
             }
             guard let first = try await group.next() else { throw EngineError.notRunning() }
             group.cancelAll()

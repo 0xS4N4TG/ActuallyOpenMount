@@ -6,6 +6,7 @@ struct SettingsTab: View {
     @State private var showPassword = false
     @State private var newRecoveryKey: String?
     @State private var confirmNewKey = false
+    @State private var copiedDiagnostics = false
     @State private var confirmSignOut = false
     @State private var error: String?
     @State private var confirmClear = false
@@ -137,8 +138,11 @@ struct SettingsTab: View {
                     HStack {
                         Text("Diagnostics").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
                         Spacer()
-                        GlassPillButton(title: "Show Engine Log", icon: "doc.text") {
-                            NSWorkspace.shared.activateFileViewerSelecting([EngineClient.logURL])
+                        GlassPillButton(title: copiedDiagnostics ? "Copied" : "Copy Diagnostics", icon: copiedDiagnostics ? "checkmark" : "doc.on.doc") {
+                            NSPasteboard.general.clearContents()
+                            NSPasteboard.general.setString(model.engine.diagnostics, forType: .string)
+                            copiedDiagnostics = true
+                            DispatchQueue.main.asyncAfter(deadline: .now() + 2) { copiedDiagnostics = false }
                         }
                     }
                 }

@@ -98,12 +98,13 @@ final class AppModel: ObservableObject {
 
     func start() async {
         phase = .starting
+        EngineClient.removeOldLogFile()
         message = nil
         engine.onExit = { [weak self] _ in
             guard let self else { return }
             Task { @MainActor in
                 if self.phase != .starting {
-                    self.phase = .failed("Lockling's background engine stopped. Its log is in ~/Library/Logs/Sealdrive/engine.log.")
+                    self.phase = .failed("Lockling's background engine stopped. Quit Lockling and open it again.")
                 }
             }
         }
@@ -125,8 +126,15 @@ final class AppModel: ObservableObject {
             do {
                 try await engine.start(config: cfg)
             } catch {
-                phase = .failed(error.localizedDescription)
-                return
+                // One quiet retry: a first start on a new Mac can fail while
+                // macOS is still checking the app, and the second one works.
+                do {
+                    try await Task.sleep(nanoseconds: 2_000_000_000)
+                    try await engine.start(config: cfg)
+                } catch {
+                    phase = .failed((error as? EngineError)?.message ?? error.localizedDescription)
+                    return
+                }
             }
         }
         startPolling()

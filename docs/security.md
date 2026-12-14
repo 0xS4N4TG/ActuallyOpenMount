@@ -154,8 +154,8 @@ Limits:
 7. **Secrets in memory.** The master key, password and Google token pass
    through the engine as ordinary Go strings and JSON, which Go can't
    reliably wipe. Anything that can read the engine's memory can read them.
-8. **The engine log** (`~/Library/Logs/Sealdrive/engine.log`, readable only
-   by you) can contain decrypted file names.
+8. **The engine's messages** are kept in memory only, never written to disk.
+   Settings > Copy Diagnostics copies them; they can contain decrypted file names.
 9. **No independent audit.** The code is open for review; it hasn't had a
    professional one yet. An AI-assisted review was done and its findings
    fixed or listed here.

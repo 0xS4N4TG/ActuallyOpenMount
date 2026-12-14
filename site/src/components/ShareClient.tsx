@@ -388,11 +388,6 @@ export default function ShareClient() {
           </button>
         )}
       </div>
-      <p className="hint">
-        The key is in the link after “#”, which your browser never sends to any server.{" "}
-        {v.escrow && "Half of it is checked by a small expiry service, which never sees your file. "}
-        Google only stores the encrypted copy.
-      </p>
     </main>
   );
 }
