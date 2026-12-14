@@ -17,6 +17,8 @@
   .err { color: #c2410c; }
   button.btn { border: 0; cursor: pointer; font: inherit; }
   button.btn[disabled] { opacity: .5; cursor: default; }
+  .row { display: flex; gap: 10px; flex-wrap: wrap; }
+  [hidden] { display: none !important; }
 </style>
 </head>
 <body>
@@ -30,7 +32,10 @@
     <p class="meta" id="meta">This file is encrypted. It's decrypted here, in your browser.</p>
     <div class="bar" id="barwrap" hidden><i id="bar"></i></div>
     <p class="meta" id="progress" hidden></p>
-    <button class="btn" id="go" disabled>Download</button>
+    <div class="row">
+      <button class="btn" id="go" disabled>Download</button>
+      <button class="btn ghost" id="retry" hidden>Retry</button>
+    </div>
     <p class="hint">The key is in the link after “#”, which your browser never sends to any server. Google only stores the encrypted copy, and Sealdrive has no servers.</p>
   </main>
 </div>
@@ -38,18 +43,44 @@
         integrity="sha512-aLSwsdjU35MF6PERT7Pic3+X6qL7O+Us8hYQl/gjrPoV4JXUNoCF2Ys3/vfJSiBW1QNxz2WTr4tEo5VcOdHt/g=="
         crossorigin="anonymous" referrerpolicy="no-referrer"></script>
 <script>
-// Share format (engine/internal/share): "SDSHARE1" | 24-byte nonce |
-// [u32 len | secretbox(meta JSON)] | [u32 len | secretbox(<=64 KiB)]...
-// Chunk i uses the nonce with its last 8 bytes XORed with i.
+// Share format (engine/internal/share). All of it is big-endian.
+//   "SDSHARE1" | 24-byte nonce | [u32 len | secretbox(meta JSON)]
+//              | [u32 len | secretbox(<= 64 KiB)] x meta.chunks
+//   Meta is {name, size, chunks}. Chunk i uses the nonce with its last 8
+//   bytes XORed with i.
+//   "SDSHARE2" is the same but for data of unknown length (a folder sent
+//   as a zip): meta has only a name, data chunks run to the end, and the
+//   last box is a trailer {size, chunks} sealed with index 2^62, which is
+//   checked against what was read. A stream without it was cut short.
 const API_KEY = "AIzaSyCB4LeuLcoBadR5LUuTzHv4fYCaTFsxa3c";
-const MAGIC = "SDSHARE1";
+const MAGIC1 = "SDSHARE1", MAGIC2 = "SDSHARE2";
+const TRAILER = 1n << 62n;
+const MAX_BOX = 65536 + 16 + 4096;
+// From this size on, write straight to a file instead of holding the
+// whole download in memory, when the browser can.
+const STREAM_FROM = 64 * 1024 * 1024;
 const $ = id => document.getElementById(id);
 
+class ShortError extends Error {}   // the connection ended early
+class BadError extends Error {}     // failed its checks, or wrong key
+
+function show(title, meta, isErr) {
+  $("title").textContent = title;
+  $("meta").textContent = meta;
+  $("meta").classList.toggle("err", !!isErr);
+}
 function fail(msg) {
-  $("title").textContent = "Can't open this link";
-  $("meta").textContent = msg;
-  $("meta").classList.add("err");
+  show("Can't open this link", msg, true);
+  $("barwrap").hidden = true; $("progress").hidden = true; $("go").hidden = true; $("retry").hidden = true;
+}
+// A 404 can mean the copy is still being uploaded, or that the link has
+// expired or was turned off. The page can't tell which.
+function notReady() {
+  show("This link isn't ready",
+       "This link is still being prepared — try again in a minute. " +
+       "If it still doesn't open after a few minutes, it has expired or was turned off by the person who shared it.", false);
   $("barwrap").hidden = true; $("progress").hidden = true; $("go").hidden = true;
+  $("retry").hidden = false;
 }
 function b64url(s) {
   s = s.replace(/-/g, "+").replace(/_/g, "/");
@@ -63,12 +94,103 @@ function nonceFor(base, i) {
   return n;
 }
 function human(n) {
-  const u = ["bytes", "KB", "MB", "GB"]; let i = 0;
+  const u = ["bytes", "KB", "MB", "GB", "TB"]; let i = 0;
   while (n >= 1000 && i < u.length - 1) { n /= 1000; i++; }
   return (i ? n.toFixed(1) : n) + " " + u[i];
 }
 
+// One download of the copy, read piece by piece.
+async function openCopy(fileId) {
+  const url = "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?alt=media&key=" + API_KEY;
+  let resp;
+  try { resp = await fetch(url, { referrerPolicy: "strict-origin" }); }
+  catch { return { error: "Couldn't reach Google Drive. Check your connection and reload." }; }
+  if (resp.status === 404 || resp.status === 403) return { notReady: true };
+  if (!resp.ok) return { error: "Google Drive returned an error (" + resp.status + "). Try again later." };
+  const total = Number(resp.headers.get("content-length")) || 0;
+  const reader = resp.body.getReader();
+  let buf = new Uint8Array(0), got = 0, ended = false;
+  const fill = async (n) => {
+    while (buf.length < n) {
+      const { done, value } = await reader.read();
+      if (done) { ended = true; throw new ShortError("short"); }
+      got += value.length;
+      if (total) { $("bar").style.width = Math.min(100, got / total * 100) + "%"; }
+      if (buf.length === 0) { buf = value; continue; }
+      const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb;
+    }
+  };
+  return {
+    total,
+    async take(n) { await fill(n); const out = buf.slice(0, n); buf = buf.subarray(n); return out; },
+    // True when nothing is left, which a finished stream must be.
+    async atEnd() {
+      if (buf.length) return false;
+      if (ended) return true;
+      const { done } = await reader.read();
+      return done;
+    },
+    cancel() { try { reader.cancel(); } catch {} },
+  };
+}
+
+// Reads the header and the metadata box.
+async function readHead(src, key) {
+  const head = await src.take(MAGIC1.length + 24);
+  const magic = new TextDecoder().decode(head.slice(0, MAGIC1.length));
+  if (magic !== MAGIC1 && magic !== MAGIC2) throw new BadError("magic");
+  const base = head.slice(MAGIC1.length);
+  const box = async (i, orTrailer) => {
+    const lb = await src.take(4);
+    const len = new DataView(lb.buffer, lb.byteOffset, 4).getUint32(0);
+    if (len > MAX_BOX) throw new BadError("len");
+    const raw = await src.take(len);
+    const opened = nacl.secretbox.open(raw, nonceFor(base, i), key);
+    if (opened) return { data: opened, trailer: false };
+    if (orTrailer) {
+      const t = nacl.secretbox.open(raw, nonceFor(base, TRAILER), key);
+      if (t) return { data: t, trailer: true };
+    }
+    throw new BadError("box");
+  };
+  const meta = JSON.parse(new TextDecoder().decode((await box(0, false)).data));
+  return { stream: magic === MAGIC2, meta, box };
+}
+
+// Reads every data chunk and passes it to sink(bytes), checking the totals.
+async function readBody(src, h, sink) {
+  let size = 0;
+  if (!h.stream) {
+    for (let i = 1; i <= h.meta.chunks; i++) {
+      const p = (await h.box(i, false)).data;
+      size += p.length;
+      await sink(p);
+    }
+    if (size !== h.meta.size) throw new BadError("size");
+    return;
+  }
+  for (let i = 1; ; i++) {
+    const { data, trailer } = await h.box(i, true);
+    if (trailer) {
+      const t = JSON.parse(new TextDecoder().decode(data));
+      if (t.size !== size || t.chunks !== i - 1 || !(await src.atEnd())) throw new BadError("trailer");
+      return;
+    }
+    size += data.length;
+    await sink(data);
+  }
+}
+
+function explain(e) {
+  return e instanceof ShortError ? "The download was cut short. Reload to try again."
+                                 : "This file failed its integrity check, or the key in the link is wrong.";
+}
+
 async function main() {
+  $("retry").hidden = true; $("go").hidden = false; $("go").disabled = true;
+  $("progress").hidden = true; $("barwrap").hidden = true; $("bar").style.width = "0";
+  show("Opening shared file…", "This file is encrypted. It's decrypted here, in your browser.", false);
+
   const frag = location.hash.slice(1);
   const dot = frag.lastIndexOf(".");
   if (!frag || dot < 1) return fail("This link is incomplete. Ask for the full link, including the part after “#”.");
@@ -78,50 +200,36 @@ async function main() {
   if (!key || key.length !== 32 || !/^[A-Za-z0-9_-]+$/.test(fileId)) return fail("This link is damaged.");
   if (!window.nacl) return fail("Couldn't load the decryption code. Check your connection and reload.");
 
-  const url = "https://www.googleapis.com/drive/v3/files/" + encodeURIComponent(fileId) + "?alt=media&key=" + API_KEY;
-  let resp;
-  try { resp = await fetch(url, { referrerPolicy: "strict-origin" }); }
-  catch { return fail("Couldn't reach Google Drive. Check your connection and reload."); }
-  if (resp.status === 404 || resp.status === 403) return fail("This link has expired or was turned off by the person who shared it.");
-  if (!resp.ok) return fail("Google Drive returned an error (" + resp.status + "). Try again later.");
-
-  const total = Number(resp.headers.get("content-length")) || 0;
-  const reader = resp.body.getReader();
-  let buf = new Uint8Array(0), got = 0;
-  const take = async (n) => {
-    while (buf.length < n) {
-      const { done, value } = await reader.read();
-      if (done) throw new Error("short");
-      got += value.length;
-      if (total) { $("bar").style.width = Math.min(100, got / total * 100) + "%"; }
-      const nb = new Uint8Array(buf.length + value.length); nb.set(buf); nb.set(value, buf.length); buf = nb;
-    }
-    const out = buf.slice(0, n); buf = buf.slice(n); return out;
-  };
+  const src = await openCopy(fileId);
+  if (src.notReady) return notReady();
+  if (src.error) return fail(src.error);
   $("barwrap").hidden = false;
   try {
-    const head = await take(MAGIC.length + 24);
-    if (new TextDecoder().decode(head.slice(0, MAGIC.length)) !== MAGIC) return fail("This isn't a Sealdrive share.");
-    const base = head.slice(MAGIC.length);
-    const box = async (i) => {
-      const lenB = await take(4);
-      const len = new DataView(lenB.buffer).getUint32(0);
-      if (len > 65536 + 16 + 4096) throw new Error("bad");
-      const opened = nacl.secretbox.open(await take(len), nonceFor(base, i), key);
-      if (!opened) throw new Error("bad");
-      return opened;
-    };
-    const meta = JSON.parse(new TextDecoder().decode(await box(0)));
+    const h = await readHead(src, key);
+    const meta = h.meta;
     $("title").textContent = meta.name;
-    $("meta").textContent = human(meta.size) + " · decrypting…";
-    const parts = [];
-    let size = 0;
-    for (let i = 1; i <= meta.chunks; i++) { const p = await box(i); parts.push(p); size += p.length; }
-    if (size !== meta.size) throw new Error("bad");
-    $("barwrap").hidden = true;
-    $("meta").textContent = human(meta.size) + " · decrypted and checked";
-    const blob = new Blob(parts);
     const go = $("go");
+    const unknown = h.stream; // a folder as a zip: the length isn't known up front
+    const kind = unknown ? "Folder, as a zip" : human(meta.size);
+
+    // Big (or unsized) downloads go straight to a file the person picks,
+    // where the browser allows it, so they never sit in memory.
+    if (typeof window.showSaveFilePicker === "function" && (unknown || meta.size >= STREAM_FROM)) {
+      src.cancel(); // only the header was needed; the real read starts on click
+      $("barwrap").hidden = true;
+      $("meta").textContent = kind + " · ready to save";
+      go.disabled = false;
+      go.onclick = () => saveToDisk(fileId, key, meta, kind, go);
+      return;
+    }
+
+    // Otherwise decrypt it all in memory, then offer it.
+    $("meta").textContent = kind + " · decrypting…";
+    const parts = [];
+    await readBody(src, h, p => { parts.push(p); });
+    $("barwrap").hidden = true;
+    $("meta").textContent = (unknown ? human(parts.reduce((n, p) => n + p.length, 0)) : kind) + " · decrypted and checked";
+    const blob = new Blob(parts);
     go.disabled = false;
     go.onclick = () => {
       const a = document.createElement("a");
@@ -131,10 +239,44 @@ async function main() {
       setTimeout(() => URL.revokeObjectURL(a.href), 60000);
     };
   } catch (e) {
-    fail(e && e.message === "short" ? "The download was cut short. Reload to try again."
-                                    : "This file failed its integrity check, or the key in the link is wrong.");
+    fail(explain(e));
   }
 }
+
+// Streams the decrypted file to disk: ask where first (this needs the
+// click), then download, decrypt and write chunk by chunk. Nothing is kept
+// in memory beyond one chunk, and a failed download leaves no partial file.
+async function saveToDisk(fileId, key, meta, kind, go) {
+  let handle;
+  try { handle = await window.showSaveFilePicker({ suggestedName: meta.name }); }
+  catch (e) { return; } // closed the dialog
+  go.disabled = true;
+  $("bar").style.width = "0"; $("barwrap").hidden = false;
+  $("meta").textContent = kind + " · saving…";
+  let w;
+  try {
+    w = await handle.createWritable();
+    const src = await openCopy(fileId);
+    if (src.notReady) { await w.abort(); return notReady(); }
+    if (src.error) { await w.abort(); return fail(src.error); }
+    const h = await readHead(src, key);
+    let written = 0;
+    await readBody(src, h, async p => {
+      await w.write(p);
+      written += p.length;
+      $("meta").textContent = kind + " · saving… " + human(written);
+    });
+    await w.close();
+    $("barwrap").hidden = true;
+    $("meta").textContent = human(written) + " · saved, decrypted and checked";
+    go.disabled = false;
+  } catch (e) {
+    try { if (w) await w.abort(); } catch {}
+    fail(explain(e) + " Nothing was saved.");
+  }
+}
+
+$("retry").onclick = main;
 main();
 </script>
 </body>
