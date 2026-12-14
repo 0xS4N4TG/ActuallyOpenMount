@@ -467,7 +467,7 @@ struct StorageCard: View {
                 Capsule().fill(Surface.track)
             }
         }
-        .frame(height: 9)
+        .frame(height: 12)
         .animation(.easeOut(duration: 0.2), value: parts.map(\.bytes))
         .accessibilityElement()
         .accessibilityLabel("Google Drive storage")

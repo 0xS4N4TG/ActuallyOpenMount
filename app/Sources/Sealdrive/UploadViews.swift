@@ -75,7 +75,7 @@ struct UploadPill: View {
                     .clipShape(Capsule())
                 }
             }
-            .frame(height: 9)
+            .frame(height: 12)
         }
         .animation(.easeOut(duration: reduceMotion ? 0.1 : 0.2), value: fraction)
         .animation(.easeOut(duration: 0.2), value: paused)
