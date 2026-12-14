@@ -139,24 +139,173 @@ final class FileProviderExtension: NSObject, NSFileProviderReplicatedExtension, 
 
     // MARK: Writing (phase 3)
 
+    // MARK: Writing (PRD 6.4, 6.5)
+
+    /// Tells Finder to ask for changes now, so a conflicted copy or a
+    /// rename the engine chose shows up without waiting.
+    private func signalChanges() {
+        NSFileProviderManager(for: domain)?.signalEnumerator(for: .workingSet) { _ in }
+    }
+
+    private static func version(_ d: Data) -> String { String(decoding: d, as: UTF8.self) }
+
+    private static func unsupported(_ what: String) -> Error {
+        NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError,
+                userInfo: [NSLocalizedDescriptionKey: "Sealdrive can't store \(what)."])
+    }
+
+    /// The template's modification date, when Finder sent one.
+    private static func modTime(_ item: NSFileProviderItem, _ fields: NSFileProviderItemFields) -> Date? {
+        guard fields.contains(.contentModificationDate) else { return nil }
+        let d: Date? = item.contentModificationDate ?? nil
+        return d
+    }
+
+    /// Finds an item by name in a folder; used when the system re-imports
+    /// items that may already be in the drive.
+    private func existing(named name: String, in parent: String) async throws -> FPItemData? {
+        var page = ""
+        repeat {
+            let p = try await api.children(of: parent, page: page)
+            if let hit = p.items.first(where: { $0.name == name }) { return hit }
+            page = p.next ?? ""
+        } while !page.isEmpty
+        return nil
+    }
+
     func createItem(basedOn itemTemplate: NSFileProviderItem, fields: NSFileProviderItemFields, contents url: URL?,
                     options: NSFileProviderCreateItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        completionHandler(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
-        return Progress()
+        let progress = Progress(totalUnitCount: 100)
+        let parent = FPItem.engineID(itemTemplate.parentItemIdentifier)
+        let name = itemTemplate.filename
+        let type: UTType? = itemTemplate.contentType ?? nil
+        Task {
+            do {
+                if parent == FPItem.engineID(.trashContainer) {
+                    throw Self.unsupported("new items in the bin")
+                }
+                if let type, type.conforms(to: .symbolicLink) || type.conforms(to: .aliasFile) {
+                    throw Self.unsupported("links or aliases")
+                }
+                let made: FPItemData
+                if type?.conforms(to: .folder) == true && type?.conforms(to: .package) != true {
+                    do {
+                        made = try await api.makeFolder(parent: parent, name: name)
+                    } catch let e as NSError where e.domain == NSFileProviderErrorDomain
+                        && e.code == NSFileProviderError.filenameCollision.rawValue
+                        && options.contains(.mayAlreadyExist) {
+                        // Re-import: the folder is already in the drive.
+                        guard let hit = try await existing(named: name, in: parent), hit.dir else { throw e }
+                        made = hit
+                    }
+                } else {
+                    if options.contains(.mayAlreadyExist), let hit = try await existing(named: name, in: parent), !hit.dir,
+                       let size = itemTemplate.documentSize ?? nil, size.int64Value == hit.size {
+                        // Re-import of a file the drive already has.
+                        made = hit
+                    } else {
+                        let w = try await api.create(parent: parent, name: name, contents: url,
+                                                     modTime: Self.modTime(itemTemplate, fields), progress: progress)
+                        made = w.item
+                        if made.name != name { signalChanges() }
+                    }
+                }
+                progress.completedUnitCount = progress.totalUnitCount
+                completionHandler(FPItem(made), [], false, nil)
+            } catch {
+                completionHandler(nil, [], false, api.finderError(error))
+            }
+        }
+        return progress
     }
 
     func modifyItem(_ item: NSFileProviderItem, baseVersion version: NSFileProviderItemVersion, changedFields: NSFileProviderItemFields,
                     contents newContents: URL?, options: NSFileProviderModifyItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (NSFileProviderItem?, NSFileProviderItemFields, Bool, Error?) -> Void) -> Progress {
-        completionHandler(nil, [], false, NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
-        return Progress()
+        let progress = Progress(totalUnitCount: 100)
+        let id = FPItem.engineID(item.itemIdentifier)
+        let base = Self.version(version.contentVersion)
+        let policy: NSFileProviderContentPolicy? = item.contentPolicy
+        Task {
+            do {
+                var current = try await api.item(id)
+                var fetchAgain = false
+
+                // New content. If the drive's copy changed since this Mac's,
+                // the engine keeps both: this upload becomes a conflicted
+                // copy and Finder fetches the drive's version.
+                if changedFields.contains(.contents), !current.dir {
+                    let w = try await api.write(id: id, base: base, contents: newContents,
+                                                modTime: Self.modTime(item, changedFields), progress: progress)
+                    current = w.item
+                    if w.conflict != nil {
+                        fetchAgain = true
+                        signalChanges()
+                    }
+                }
+
+                // Rename, move (into or out of the bin), or a new date.
+                var name: String?
+                var parent: String?
+                if changedFields.contains(.filename), item.filename != current.name { name = item.filename }
+                if changedFields.contains(.parentItemIdentifier) {
+                    let p = FPItem.engineID(item.parentItemIdentifier)
+                    if p != current.parent { parent = p }
+                }
+                let date = changedFields.contains(.contents) ? nil : Self.modTime(item, changedFields)
+                if name != nil || parent != nil || date != nil {
+                    current = try await api.update(id: id, name: name, parent: parent, modTime: date)
+                    if let name, current.name != name { signalChanges() }
+                }
+
+                // Keep Downloaded in Finder: the item's content policy says
+                // whether to keep it; the engine remembers it as pinned.
+                // Only read on a change that carries nothing else, so a
+                // rename never drops a pin (how macOS sends this is checked
+                // on the Mac, PRD phase 0 check 3).
+                let other: NSFileProviderItemFields = [.contents, .filename, .parentItemIdentifier, .contentModificationDate]
+                if changedFields.intersection(other).isEmpty, let policy, policy != .inherited || current.pinned {
+                    let keep = policy == .downloadEagerlyAndKeepDownloaded
+                    if keep != current.pinned { current = try await api.pin(id: id, keep: keep) }
+                }
+
+                progress.completedUnitCount = progress.totalUnitCount
+                completionHandler(FPItem(current), [], fetchAgain, nil)
+            } catch {
+                completionHandler(nil, [], false, api.finderError(error))
+            }
+        }
+        return progress
     }
 
     func deleteItem(identifier: NSFileProviderItemIdentifier, baseVersion version: NSFileProviderItemVersion,
                     options: NSFileProviderDeleteItemOptions = [], request: NSFileProviderRequest,
                     completionHandler: @escaping (Error?) -> Void) -> Progress {
-        completionHandler(NSError(domain: NSCocoaErrorDomain, code: NSFeatureUnsupportedError))
-        return Progress()
+        let progress = Progress(totalUnitCount: 1)
+        let id = FPItem.engineID(identifier)
+        let base = Self.version(version.contentVersion)
+        Task {
+            do {
+                if !options.contains(.recursive) {
+                    let cur = try await api.item(id)
+                    if cur.dir {
+                        let first = try await api.children(of: id, page: "")
+                        if !first.items.isEmpty { throw NSFileProviderError(.directoryNotEmpty) }
+                    }
+                }
+                try await api.delete(id: id, base: base)
+                progress.completedUnitCount = 1
+                completionHandler(nil)
+            } catch EngineAPIError.versionChanged {
+                // Changed in the drive since: keep it, and Finder brings it back.
+                completionHandler(NSFileProviderError(.deletionRejected))
+            } catch let e as NSError where e.domain == NSFileProviderErrorDomain && e.code == NSFileProviderError.noSuchItem.rawValue {
+                completionHandler(nil) // already gone
+            } catch {
+                completionHandler(api.finderError(error))
+            }
+        }
+        return progress
     }
 }

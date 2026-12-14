@@ -34,6 +34,16 @@ final class FinderDomain: ObservableObject {
         }
     }
 
+    /// The engine calls the drive's top folder "root" and the bin "trash";
+    /// Finder has its own names for both.
+    static func itemIdentifier(_ engineID: String) -> NSFileProviderItemIdentifier {
+        switch engineID {
+        case "root": return .rootContainer
+        case "trash": return .trashContainer
+        default: return NSFileProviderItemIdentifier(engineID)
+        }
+    }
+
     static func identifier(vaultID: String) -> NSFileProviderDomainIdentifier {
         NSFileProviderDomainIdentifier("vault-" + vaultID)
     }
@@ -54,11 +64,12 @@ final class FinderDomain: ObservableObject {
                 try? await NSFileProviderManager.remove(d)
             }
             let d = existing.first(where: { $0.identifier == id }) ?? NSFileProviderDomain(identifier: id, displayName: "Sealdrive")
+            // Finder's Trash shows the Drive bin (PRD 6.5).
+            d.supportsSyncingTrash = true
             if #available(macOS 15.0, *) {
                 // Fallback for the extension if it can't read
                 // fp-endpoint.json (PRD 5.2, method A).
                 d.userInfo = ["port": port, "token": token]
-                d.supportsSyncingTrash = true
             }
             // Adding again updates userInfo; it is harmless when unchanged.
             try await NSFileProviderManager.add(d)
@@ -151,8 +162,7 @@ final class FinderDomain: ObservableObject {
     /// The Finder URL of an item, by its engine ID ("root" for the top).
     func url(forItemID id: String) async -> URL? {
         guard state == .on, let m = manager else { return nil }
-        let ident: NSFileProviderItemIdentifier = id == "root" ? .rootContainer : NSFileProviderItemIdentifier(id)
-        return try? await m.getUserVisibleURL(for: ident)
+        return try? await m.getUserVisibleURL(for: Self.itemIdentifier(id))
     }
 
     // MARK: Space (PRD 6.6, 6.7)
@@ -160,9 +170,7 @@ final class FinderDomain: ObservableObject {
     /// Asks the system to download an item now (used with Keep on This Mac).
     func download(itemID id: String) async {
         guard let m = manager else { return }
-        if #available(macOS 14.0, *) {
-            try? await m.requestDownloadForItem(withIdentifier: NSFileProviderItemIdentifier(id), requestedRange: nil)
-        }
+        try? await m.requestDownloadForItem(withIdentifier: Self.itemIdentifier(id), requestedRange: nil)
     }
 
     /// Removes the downloaded copy of every opened file that isn't kept on
