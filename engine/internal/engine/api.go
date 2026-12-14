@@ -11,6 +11,7 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fp"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	rfs "github.com/rclone/rclone/fs"
 )
@@ -198,6 +199,8 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		}()
 		return m{}, nil
 	})
+
+	mux.Handle("/fp/", fp.Handler(e.fpTreeOrErr, classifyFP))
 
 	token := []byte("Bearer " + e.cfg.APIToken)
 	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {

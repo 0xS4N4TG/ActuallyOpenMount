@@ -4,7 +4,9 @@ go 1.26.0
 
 require (
 	github.com/rclone/rclone v1.76.1
+	github.com/trustelem/zxcvbn v1.0.1
 	github.com/willscott/go-nfs v0.1.0
+	go.etcd.io/bbolt v1.5.0
 	golang.org/x/crypto v0.61.0
 	golang.org/x/oauth2 v0.38.0
 	google.golang.org/api v0.304.0
@@ -62,9 +64,9 @@ require (
 	github.com/smarty/assertions v1.16.0 // indirect
 	github.com/spf13/cobra v1.10.2 // indirect
 	github.com/spf13/pflag v1.0.10 // indirect
+	github.com/test-go/testify v1.1.4 // indirect
 	github.com/tklauser/go-sysconf v0.4.0 // indirect
 	github.com/tklauser/numcpus v0.12.0 // indirect
-	github.com/trustelem/zxcvbn v1.0.1 // indirect
 	github.com/unknwon/goconfig v1.0.0 // indirect
 	github.com/willscott/go-nfs-client v0.0.0-20261119163802-435f28074572 // indirect
 	github.com/youmark/pkcs8 v0.0.0-20240726163527-a2c0da244d78 // indirect

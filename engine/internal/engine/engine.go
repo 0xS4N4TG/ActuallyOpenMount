@@ -20,6 +20,7 @@ import (
 
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/auth"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/cloud"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fp"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/gate"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/mount"
@@ -78,6 +79,11 @@ type Engine struct {
 	man        *integrity.Manifest
 	checkState string // "", "checking", "done"
 	checkErr   string
+
+	// File Provider item store and tree of the connected drive.
+	fpStore  *fp.Store
+	fpTree   *fp.Tree
+	fpCancel context.CancelFunc
 }
 
 // New makes an engine.
@@ -250,8 +256,10 @@ func (e *Engine) removeLocalCopies(vaultID string) error {
 	if e.cfg.CacheDir != "" {
 		errs = append(errs, os.RemoveAll(filepath.Join(e.cfg.CacheDir, vaultID)))
 	}
-	if err := os.Remove(e.pinsFile(vaultID)); err != nil && !errors.Is(err, os.ErrNotExist) {
-		errs = append(errs, err)
+	for _, f := range []string{e.pinsFile(vaultID), e.itemsFile(vaultID)} {
+		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
+			errs = append(errs, err)
+		}
 	}
 	return errors.Join(errs...)
 }
@@ -630,6 +638,9 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	e.mu.Unlock()
 	man.Run()
 	go e.checkIntegrity(man, st)
+	if err := e.startFP(vf, st); err != nil {
+		e.setErr(errors.New("couldn't open the Finder item list: " + err.Error()))
+	}
 	e.loadPins(vf.VaultID)
 	go e.pinLoop(stop)
 	return nil
@@ -752,6 +763,7 @@ func (e *Engine) Eject() error {
 
 // eject returns how many uploads were still waiting when it stopped.
 func (e *Engine) eject(wait time.Duration) (int, error) {
+	e.stopFP()
 	e.mu.Lock()
 	st, mnt := e.stack, e.mnt
 	e.stack, e.mnt = nil, nil
@@ -818,6 +830,9 @@ type Status struct {
 	TokenGen       int            `json:"tokenGen"`
 	LastError      string         `json:"lastError,omitempty"`
 	Integrity      *IntegrityView `json:"integrity,omitempty"`
+	// FPAnchor changes whenever Finder has something new to show; the app
+	// then signals the File Provider enumerator.
+	FPAnchor string `json:"fpAnchor,omitempty"`
 }
 
 // Status returns the current state.
@@ -829,6 +844,9 @@ func (e *Engine) Status() Status {
 	}
 	st, mnt, man := e.stack, e.mnt, e.man
 	checking, checkErr := e.checkState == "checking", e.checkErr
+	if e.fpStore != nil {
+		s.FPAnchor = e.fpStore.Anchor()
+	}
 	e.mu.Unlock()
 	if st != nil && man != nil {
 		iv := &IntegrityView{Checking: checking, Problems: []IntegrityProblem{}, Error: checkErr}
@@ -945,6 +963,8 @@ func (e *Engine) Delete(p string) error {
 		return err
 	}
 	e.invalidateIndex()
+	e.fpResync(p)
+	e.fpSyncBin()
 	return nil
 }
 
@@ -1144,6 +1164,8 @@ func (e *Engine) RestoreDeleted(ctx context.Context, id string) error {
 		st.VFS.FlushDirCache()
 	}
 	e.invalidateIndex()
+	e.fpSyncBin()
+	e.fpResyncAll()
 	return nil
 }
 
@@ -1162,6 +1184,7 @@ func (e *Engine) DeleteForever(ctx context.Context, id string) error {
 	e.mu.Lock()
 	delete(e.trashIDs, id)
 	e.mu.Unlock()
+	e.fpSyncBin()
 	return nil
 }
 
@@ -1289,6 +1312,7 @@ func (e *Engine) RestoreVersion(ctx context.Context, p, revisionID string, asCop
 		return "", err
 	}
 	e.invalidateIndex()
+	e.fpResync(dst)
 	return dst, nil
 }
 
