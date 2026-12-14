@@ -131,7 +131,7 @@ final class AppModel: ObservableObject {
         await resume()
     }
 
-    /// Picks up where this Mac left off: saved Google sign-in, then key, then mount.
+    /// Picks up where this Mac left off: saved Google sign-in, then key, then connect.
     func resume() async {
         if !engine.isRunning { await start(); return }
         guard AppConfig.isConfigured else {
@@ -357,6 +357,8 @@ final class AppModel: ObservableObject {
             let s: EngineStatus = try await self.engine.post("/drive/eject")
             self.status = s
             self.itemCount = nil
+            // Finder shows the drive as unavailable until it connects again.
+            self.finder.signal()
         }
     }
 
@@ -387,7 +389,7 @@ final class AppModel: ObservableObject {
         messageKind == "tampered" || !(status.integrity?.problemList.isEmpty ?? true)
     }
 
-    /// After the person chose to keep what is in Drive now: eject, start a
+    /// After the person chose to keep what is in Drive now: disconnect, start a
     /// new signed list from the current files, and connect again.
     func trustCurrentFiles() async {
         if status.isUploading {

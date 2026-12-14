@@ -58,6 +58,7 @@ func (e *Engine) startFP(vf *vault.File, st *storage.Stack) error {
 			e.setErr(errors.New("couldn't list the drive: " + err.Error()))
 		}
 		_ = t.SyncBin(ctx)
+		e.migratePins(ctx, t, vf.VaultID)
 		t.Watch(ctx, fpPoll, fpFull, func(err error) { e.setErr(errors.New("couldn't check for changes: " + err.Error())) })
 	}()
 	return nil

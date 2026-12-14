@@ -407,15 +407,17 @@ func (t *Tree) Lookup(ctx context.Context, p string) (*Record, error) {
 	cur := RootID
 	walked := ""
 	for _, part := range strings.Split(p, "/") {
-		if !t.Listed(cur) {
-			if err := t.SyncIDs(ctx, cur); err != nil {
-				return nil, err
-			}
-		}
 		walked = path.Join(walked, part)
 		r, err := t.S.ByPath(walked)
 		if err != nil {
-			return nil, err
+			// Not known yet, or the folder changed since it was listed:
+			// list it now and look again.
+			if err := t.SyncIDs(ctx, cur); err != nil {
+				return nil, err
+			}
+			if r, err = t.S.ByPath(walked); err != nil {
+				return nil, err
+			}
 		}
 		cur = r.ID
 	}

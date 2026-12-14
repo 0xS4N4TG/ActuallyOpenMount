@@ -53,7 +53,7 @@ struct DriveTab: View {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(spacing: 8) {
                     Text("Sealdrive").font(.system(size: 18, weight: .semibold))
-                    Badge(text: s.connected ? "Connected" : "Ejected", filled: s.connected)
+                    Badge(text: s.connected ? "Connected" : "Not connected", filled: s.connected)
                 }
                 Text(s.connected ? model.driveSummary : "Connect to show the drive in Finder.")
                     .font(.system(size: 12)).foregroundStyle(.secondary)
@@ -118,7 +118,7 @@ struct IntegrityWarning: View {
                 .font(.system(size: 13, weight: .semibold))
                 .foregroundStyle(Theme.warn)
             Text(model.messageKind == "tampered"
-                 ? "Sealdrive's signed list of your files was changed or replaced with an older one, so the drive stays ejected. This can mean someone with access to your Google account tampered with it."
+                 ? "Sealdrive's signed list of your files was changed or replaced with an older one, so Sealdrive stays disconnected. This can mean someone with access to your Google account tampered with it."
                  : "Sealdrive won't open these files, because they don't match what this Mac last saved. Someone may have swapped them or put back an older version.")
                 .font(.system(size: 12)).foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -151,7 +151,7 @@ struct IntegrityWarning: View {
             Button("Trust Current Files", role: .destructive) { Task { await model.trustCurrentFiles() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Sealdrive will eject the drive, sign a new list from what is in Google Drive now, and connect again. Only do this if you know why the files changed.")
+            Text("Sealdrive will disconnect, sign a new list from what is in Google Drive now, and connect again. Only do this if you know why the files changed.")
         }
     }
 

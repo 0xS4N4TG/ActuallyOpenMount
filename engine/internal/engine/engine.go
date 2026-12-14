@@ -66,14 +66,9 @@ type Engine struct {
 	// restore and delete-forever only accept those.
 	trashIDs map[string]bool
 
-	pinsMu sync.Mutex
-	pins   map[string]bool
-
 	idxMu   sync.Mutex
 	idx     []SearchHit
 	idxTime time.Time
-
-	stopPins chan struct{}
 
 	// man is the integrity manifest of the connected drive.
 	man        *integrity.Manifest
@@ -88,7 +83,7 @@ type Engine struct {
 
 // New makes an engine.
 func New(cfg Config) *Engine {
-	return &Engine{cfg: cfg, ctl: gate.NewController(), pins: map[string]bool{}}
+	return &Engine{cfg: cfg, ctl: gate.NewController()}
 }
 
 // Errors the API maps to status codes.
@@ -256,7 +251,7 @@ func (e *Engine) removeLocalCopies(vaultID string) error {
 	if e.cfg.CacheDir != "" {
 		errs = append(errs, os.RemoveAll(filepath.Join(e.cfg.CacheDir, vaultID)))
 	}
-	for _, f := range []string{e.pinsFile(vaultID), e.itemsFile(vaultID)} {
+	for _, f := range []string{e.legacyPinsFile(vaultID), e.itemsFile(vaultID)} {
 		if err := os.Remove(f); err != nil && !errors.Is(err, os.ErrNotExist) {
 			errs = append(errs, err)
 		}
@@ -566,7 +561,7 @@ func (e *Engine) NewRecoveryKey(ctx context.Context, masterKey string) (string, 
 type ConnectOptions struct {
 	MasterKey    string `json:"masterKey"`
 	MountPoint   string `json:"mountPoint"`
-	CacheMaxSize string `json:"cacheMaxSize"` // e.g. "20G"; "" = 10G
+	CacheMaxSize string `json:"cacheMaxSize"` // staging space, e.g. "2G"; "" = 2G
 }
 
 // Connect decrypts the drive and shows it in Finder.
@@ -595,7 +590,9 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	if already {
 		return nil
 	}
-	size := fs.SizeSuffix(10 * fs.Gibi)
+	// The cache only stages files on their way to and from Finder, which
+	// keeps its own copies (PRD 6.7): 2 GB, and cleared after an hour unused.
+	size := fs.SizeSuffix(2 * fs.Gibi)
 	if o.CacheMaxSize != "" {
 		if err := size.Set(o.CacheMaxSize); err != nil {
 			return fmt.Errorf("cache size: %w", err)
@@ -606,7 +603,7 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 		return err
 	}
 	cacheDir := filepath.Join(e.cfg.CacheDir, vf.VaultID)
-	st, err := storage.Open(context.Background(), b, m, e.ctl, storage.Options{CacheDir: cacheDir, CacheMaxSize: size, Tracker: man})
+	st, err := storage.Open(context.Background(), b, m, e.ctl, storage.Options{CacheDir: cacheDir, CacheMaxSize: size, CacheMaxAge: stagingMaxAge, Tracker: man})
 	if err != nil {
 		return err
 	}
@@ -635,16 +632,12 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	e.mu.Lock()
 	e.stack, e.mnt, e.lastErr = st, mnt, ""
 	e.man, e.checkState, e.checkErr = man, "checking", ""
-	e.stopPins = make(chan struct{})
-	stop := e.stopPins
 	e.mu.Unlock()
 	man.Run()
 	go e.checkIntegrity(man, st)
 	if err := e.startFP(vf, st); err != nil {
 		e.setErr(errors.New("couldn't open the Finder item list: " + err.Error()))
 	}
-	e.loadPins(vf.VaultID)
-	go e.pinLoop(stop)
 	return nil
 }
 
@@ -769,10 +762,6 @@ func (e *Engine) eject(wait time.Duration) (int, error) {
 	e.mu.Lock()
 	st, mnt := e.stack, e.mnt
 	e.stack, e.mnt = nil, nil
-	if e.stopPins != nil {
-		close(e.stopPins)
-		e.stopPins = nil
-	}
 	e.mu.Unlock()
 	var err error
 	if mnt != nil {
@@ -1318,51 +1307,56 @@ func (e *Engine) RestoreVersion(ctx context.Context, p, revisionID string, asCop
 	return dst, nil
 }
 
-// ---- Offline ("Kept on this Mac") --------------------------------------
+// stagingMaxAge is how long a decrypted file stays in the staging cache
+// once nothing uses it. Uploads stay until Drive has them, whatever this is.
+const stagingMaxAge = time.Hour
 
-func (e *Engine) pinsFile(vaultID string) string {
+// ---- Offline ("Kept on this Mac") --------------------------------------
+//
+// Keep on This Mac is the File Provider pin (PRD 6.6): the item store marks
+// the item pinned, the extension reports it as Keep Downloaded, and macOS
+// downloads it and never evicts it. The engine keeps no copies of its own.
+
+// legacyPinsFile is the pin list older builds kept; it is read once to
+// carry the pins over, then removed.
+func (e *Engine) legacyPinsFile(vaultID string) string {
 	return filepath.Join(e.cfg.SupportDir, "offline-"+vaultID+".json")
 }
 
-func (e *Engine) loadPins(vaultID string) {
-	b, err := os.ReadFile(e.pinsFile(vaultID))
-	pins := map[string]bool{}
-	if err == nil {
-		var list []string
-		if json.Unmarshal(b, &list) == nil {
-			for _, p := range list {
-				pins[p] = true
+// migratePins moves an older build's pin list into the item store.
+func (e *Engine) migratePins(ctx context.Context, t *fp.Tree, vaultID string) {
+	f := e.legacyPinsFile(vaultID)
+	b, err := os.ReadFile(f)
+	if err != nil {
+		return
+	}
+	var list []string
+	if json.Unmarshal(b, &list) == nil {
+		for _, p := range list {
+			if r, err := t.Lookup(ctx, clean(p)); err == nil {
+				_, _ = t.SetPinned(r.ID, true)
 			}
 		}
 	}
-	e.pinsMu.Lock()
-	e.pins = pins
-	e.pinsMu.Unlock()
+	if ctx.Err() == nil {
+		_ = os.Remove(f)
+	}
 }
 
-func (e *Engine) savePins() error {
-	e.mu.Lock()
-	vf := e.vf
-	e.mu.Unlock()
-	if vf == nil {
-		return ErrNoVault
-	}
-	list := e.Offline()
-	b, _ := json.MarshalIndent(list, "", "  ")
-	if err := os.MkdirAll(e.cfg.SupportDir, 0o700); err != nil {
-		return err
-	}
-	return os.WriteFile(e.pinsFile(vf.VaultID), b, 0o600)
-}
-
+// isPinned reports whether p or a folder above it is kept on this Mac.
 func (e *Engine) isPinned(p string) bool {
-	e.pinsMu.Lock()
-	defer e.pinsMu.Unlock()
-	for q := p; ; q = path.Dir(q) {
-		if e.pins[q] {
+	t, err := e.fpTreeOrErr()
+	if err != nil {
+		return false
+	}
+	for q := clean(p); ; q = path.Dir(q) {
+		if q == "." || q == "/" {
+			q = ""
+		}
+		if r, err := t.S.ByPath(q); err == nil && r.Pinned {
 			return true
 		}
-		if q == "." || q == "" || q == "/" {
+		if q == "" {
 			return false
 		}
 	}
@@ -1370,94 +1364,36 @@ func (e *Engine) isPinned(p string) bool {
 
 // Offline lists folders and files kept on this Mac.
 func (e *Engine) Offline() []string {
-	e.pinsMu.Lock()
-	defer e.pinsMu.Unlock()
 	out := []string{}
-	for p := range e.pins {
-		out = append(out, p)
+	t, err := e.fpTreeOrErr()
+	if err != nil {
+		return out
+	}
+	recs, err := t.S.Pinned()
+	if err != nil {
+		return out
+	}
+	for _, r := range recs {
+		if r.Trashed.IsZero() {
+			out = append(out, r.Path)
+		}
 	}
 	sort.Strings(out)
 	return out
 }
 
-// SetOffline keeps (or stops keeping) a file or folder on this Mac.
+// SetOffline keeps (or stops keeping) a file or folder on this Mac. The
+// app then asks macOS to download it; Finder shows the same state as
+// Keep Downloaded.
 func (e *Engine) SetOffline(p string, keep bool) error {
-	st, err := e.stackOrErr()
+	t, err := e.fpTreeOrErr()
 	if err != nil {
 		return err
 	}
-	p = clean(p)
-	if _, err := st.VFS.Stat(p); err != nil {
+	r, err := t.Lookup(context.Background(), clean(p))
+	if err != nil {
 		return err
 	}
-	e.pinsMu.Lock()
-	if keep {
-		e.pins[p] = true
-	} else {
-		delete(e.pins, p)
-	}
-	e.pinsMu.Unlock()
-	if err := e.savePins(); err != nil {
-		return err
-	}
-	if keep {
-		go e.fetch(st, p)
-	}
-	return nil
-}
-
-// fetch reads every byte of p so it is in the cache.
-func (e *Engine) fetch(st *storage.Stack, p string) {
-	n, err := st.VFS.Stat(p)
-	if err != nil {
-		return
-	}
-	if n.IsDir() {
-		infos, err := st.VFS.ReadDir(p)
-		if err != nil {
-			return
-		}
-		for _, fi := range infos {
-			e.fetch(st, path.Join(p, fi.Name()))
-		}
-		return
-	}
-	if int64(st.CachedBytes(p)) >= n.Size() && n.Size() > 0 {
-		// Already here; a short read keeps it fresh in the cache.
-		if h, err := st.VFS.OpenFile(p, os.O_RDONLY, 0); err == nil {
-			buf := make([]byte, 1)
-			_, _ = h.Read(buf)
-			_ = h.Close()
-		}
-		return
-	}
-	h, err := st.VFS.OpenFile(p, os.O_RDONLY, 0)
-	if err != nil {
-		return
-	}
-	_, _ = io.Copy(io.Discard, h)
-	_ = h.Close()
-}
-
-func (e *Engine) pinLoop(stop chan struct{}) {
-	t := time.NewTicker(20 * time.Minute)
-	defer t.Stop()
-	run := func() {
-		st, err := e.stackOrErr()
-		if err != nil {
-			return
-		}
-		for _, p := range e.Offline() {
-			e.fetch(st, p)
-		}
-	}
-	run()
-	for {
-		select {
-		case <-stop:
-			return
-		case <-t.C:
-			run()
-		}
-	}
+	_, err = t.SetPinned(r.ID, keep)
+	return err
 }

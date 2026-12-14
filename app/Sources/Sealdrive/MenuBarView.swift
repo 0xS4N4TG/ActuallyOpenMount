@@ -42,7 +42,7 @@ struct MenuBarView: View {
     private var stateText: String {
         guard model.phase == .ready else { return "Not set up" }
         let s = model.status
-        if !s.connected { return "Ejected" }
+        if !s.connected { return "Not connected" }
         if s.paused { return "Paused" }
         if s.isUploading { return "Uploading" }
         return "Up to date"

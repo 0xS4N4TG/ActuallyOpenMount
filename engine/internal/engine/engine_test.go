@@ -130,8 +130,8 @@ func TestEngineFlow(t *testing.T) {
 	if len(hits) != 1 || hits[0].Path != "Projects/Film/harbor-reel.mov" {
 		t.Fatalf("search: %+v", hits)
 	}
-	if code := c.do("POST", "/offline", map[string]any{"path": "Projects/Film", "keep": true}, nil); code != 200 {
-		t.Fatalf("offline: %d", code)
+	if code, _, b := c.raw("POST", "/offline", strings.NewReader(`{"path":"Projects/Film","keep":true}`), nil); code != 200 {
+		t.Fatalf("offline: %d %s", code, b)
 	}
 	var off []string
 	c.do("GET", "/offline", nil, &off)
