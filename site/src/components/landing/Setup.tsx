@@ -3,6 +3,7 @@ import { Ico } from "../Icons";
 import { Illo } from "../Illo";
 import { Logo } from "../Logo";
 import { Win } from "./Win";
+import { CopyCommand } from "./CopyCommand";
 
 function Card({ n, art, title, viz, children }: { n: number; art: string; title: string; viz: React.ReactNode; children: React.ReactNode }) {
   return (
@@ -36,9 +37,7 @@ export function Setup() {
             viz={
               <Win title="Terminal">
                 <div className="mbody">
-                  <div className="term">
-                    <span className="pr">~ %</span> xattr -dr com.apple.quarantine /Applications/{APP_BUNDLE}
-                  </div>
+                  <CopyCommand term command={`xattr -dr com.apple.quarantine /Applications/${APP_BUNDLE}`} />
                 </div>
               </Win>
             }

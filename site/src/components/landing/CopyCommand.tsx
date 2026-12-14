@@ -3,7 +3,7 @@
 import { useState } from "react";
 import { Ico } from "../Icons";
 
-export function CopyCommand({ command }: { command: string }) {
+export function CopyCommand({ command, term = false }: { command: string; term?: boolean }) {
   const [done, setDone] = useState(false);
   const copy = async () => {
     try {
@@ -15,8 +15,8 @@ export function CopyCommand({ command }: { command: string }) {
     }
   };
   return (
-    <div className="cmd">
-      <code>{command}</code>
+    <div className={term ? "cmd term-cmd" : "cmd"}>
+      <code>{term && <span className="pr">~ %</span>}{term && " "}{command}</code>
       <button type="button" className="mini" onClick={copy} aria-live="polite">
         {done && <Ico id="check" />}
         {done ? "Copied" : "Copy"}
