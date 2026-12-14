@@ -7,21 +7,27 @@ struct OnboardingView: View {
 
     var body: some View {
         VStack(spacing: 0) {
-            Spacer(minLength: 20)
+            Spacer(minLength: 24)
             content
-                .frame(maxWidth: 440)
-                .padding(.horizontal, 30)
+                .frame(maxWidth: 460)
+                .padding(28)
+                .darkBentoCard(cornerRadius: 22)
+                .padding(.horizontal, 28)
             Spacer(minLength: 20)
             if let a = model.account, showsAccount {
                 HStack(spacing: 6) {
-                    Text("Signed in as \(a.email)").foregroundStyle(.secondary)
-                    Button("Use another account") { Task { await model.signOut() } }.buttonStyle(.link)
+                    Text("Signed in as \(a.email)").foregroundStyle(Color.white.opacity(0.55))
+                    Button("Use another account") { Task { await model.signOut() } }
+                        .buttonStyle(.link)
+                        .foregroundStyle(Theme.accent)
                 }
-                .font(.system(size: 11))
-                .padding(.bottom, 14)
+                .font(.system(size: 11.5))
+                .padding(.bottom, 16)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Theme.canvas)
+        .preferredColorScheme(.dark)
     }
 
     private var showsAccount: Bool {
@@ -293,10 +299,11 @@ struct RecoveryKeyView: View {
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 8), count: 4), spacing: 8) {
                 ForEach(Array(groups.enumerated()), id: \.offset) { _, g in
                     Text(g)
-                        .font(.system(size: 17, weight: .semibold, design: .monospaced))
+                        .font(.system(size: 16, weight: .bold, design: .monospaced))
+                        .foregroundStyle(Theme.inkDark)
                         .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(RoundedRectangle(cornerRadius: 7).fill(Theme.soft))
+                        .padding(.vertical, 9)
+                        .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.lightCard))
                 }
             }
             .textSelection(.enabled)

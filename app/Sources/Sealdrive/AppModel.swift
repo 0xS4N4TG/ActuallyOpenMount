@@ -70,6 +70,8 @@ final class AppModel: ObservableObject {
     @Published var messageKind: String?
     @Published var dropFiles: [DropFile] = []
     @Published var tab: WindowTab = .drive
+    @Published var rootItems: [FileItem] = []
+    @Published var browsePath: String = ""
 
     let engine = EngineClient()
     let finder = FinderDomain()
@@ -230,6 +232,8 @@ final class AppModel: ObservableObject {
         await finder.remove()
         UserDefaults.standard.removeObject(forKey: Prefs.openedFinder)
         itemCount = nil
+        rootItems = []
+        browsePath = ""
         phase = .signedOut
     }
 
@@ -357,6 +361,7 @@ final class AppModel: ObservableObject {
             let s: EngineStatus = try await self.engine.post("/drive/eject")
             self.status = s
             self.itemCount = nil
+            self.rootItems = []
             // Finder shows the drive as unavailable until it connects again.
             self.finder.signal()
         }
@@ -599,10 +604,18 @@ final class AppModel: ObservableObject {
     }
 
     func refreshItems(force: Bool) async {
-        guard status.connected else { itemCount = nil; return }
+        guard status.connected else { itemCount = nil; rootItems = []; return }
         guard force || Date().timeIntervalSince(lastItemsRefresh) > 10 else { return }
         lastItemsRefresh = Date()
-        if let items = try? await list("") { itemCount = items.count }
+        if let items = try? await list("") {
+            itemCount = items.count
+            rootItems = items
+        }
+    }
+
+    func navigateToFolder(_ path: String) {
+        browsePath = path
+        tab = .files
     }
 
     var driveSummary: String {

@@ -1,13 +1,46 @@
 import AppKit
 import SwiftUI
 
-/// Sealdrive's own look: deep sea teal on calm neutrals.
+/// Sealdrive's look: #1F1F1F matte dark canvas paired with #F3F5F7 crisp
+/// light cards, Mac-native blue & encrypted green accents, and macOS Liquid Glass.
 enum Theme {
-    static let accent = Color(red: 0.05, green: 0.56, blue: 0.51)
-    static let deep = Color(red: 0.04, green: 0.22, blue: 0.25)
-    static let soft = Color(red: 0.05, green: 0.56, blue: 0.51).opacity(0.10)
-    static let warn = Color(red: 0.86, green: 0.47, blue: 0.10)
-    static let nsAccent = NSColor(red: 0.05, green: 0.56, blue: 0.51, alpha: 1)
+    // Signature palette
+    static let canvas = Color(red: 0.122, green: 0.122, blue: 0.122)          // #1F1F1F
+    static let nsCanvas = NSColor(red: 0.122, green: 0.122, blue: 0.122, alpha: 1)
+    static let sidebar = Color(red: 0.094, green: 0.094, blue: 0.098)         // #181819
+    static let surface = Color(red: 0.165, green: 0.165, blue: 0.173)         // #2A2A2C
+    static let surfaceElevated = Color(red: 0.200, green: 0.200, blue: 0.212) // #333336
+    static let lightCard = Color(red: 0.953, green: 0.961, blue: 0.969)       // #F3F5F7
+    static let lightCardSubtle = Color(red: 0.914, green: 0.925, blue: 0.937) // #E9ECEF
+    static let inkDark = Color(red: 0.102, green: 0.106, blue: 0.118)         // #1A1B1E
+    static let inkMuted = Color(red: 0.420, green: 0.447, blue: 0.502)        // #6B7280
+    static let border = Color.white.opacity(0.08)
+    static let lightBorder = Color.black.opacity(0.07)
+
+    // Accents (OpenMount blue + encrypted green)
+    static let accent = Color(red: 0.059, green: 0.486, blue: 0.996)          // #0F7CFE
+    static let deep = Color(red: 0.043, green: 0.267, blue: 0.659)            // #0B44A8
+    static let soft = Color(red: 0.059, green: 0.486, blue: 0.996).opacity(0.14)
+    static let green = Color(red: 0.133, green: 0.773, blue: 0.369)           // #22C55E
+    static let greenInk = Color(red: 0.086, green: 0.502, blue: 0.239)        // #16803D
+    static let greenSoft = Color(red: 0.133, green: 0.773, blue: 0.369).opacity(0.16)
+    static let warn = Color(red: 0.961, green: 0.620, blue: 0.043)            // #F59E0B
+    static let danger = Color(red: 0.937, green: 0.267, blue: 0.267)          // #EF4444
+    static let nsAccent = NSColor(red: 0.059, green: 0.486, blue: 0.996, alpha: 1)
+
+    // Tactile folder palette
+    static let folderPalette: [(top: Color, front: Color)] = [
+        (Color(red: 0.349, green: 0.659, blue: 0.996), Color(red: 0.180, green: 0.510, blue: 0.969)), // Mac Blue
+        (Color(red: 0.953, green: 0.600, blue: 0.467), Color(red: 0.902, green: 0.451, blue: 0.314)), // Terracotta
+        (Color(red: 0.929, green: 0.369, blue: 0.478), Color(red: 0.875, green: 0.243, blue: 0.376)), // Rose
+        (Color(red: 0.424, green: 0.486, blue: 0.996), Color(red: 0.286, green: 0.361, blue: 0.965)), // Indigo
+        (Color(red: 0.176, green: 0.749, blue: 0.663), Color(red: 0.082, green: 0.608, blue: 0.533)), // Teal
+    ]
+
+    static func folderColors(for name: String) -> (top: Color, front: Color) {
+        let hash = abs(name.unicodeScalars.reduce(5381) { ($0 << 5) &+ $0 &+ Int($1.value) })
+        return folderPalette[hash % folderPalette.count]
+    }
 }
 
 enum Fmt {
@@ -49,17 +82,56 @@ struct AppLogo: View {
     }
 }
 
-/// Small rounded label, used for Offline / Online / Current.
+/// Small rounded pill label, used for Offline / Online / Current / 0 B on Mac.
 struct Badge: View {
     var text: String
     var filled: Bool
+    var tone: Tone = .accent
+    var icon: String? = nil
+
+    enum Tone {
+        case accent, green, neutral, warn
+    }
+
     var body: some View {
-        Text(text)
-            .font(.system(size: 10, weight: .semibold))
-            .padding(.horizontal, 7)
-            .padding(.vertical, 2)
-            .foregroundStyle(filled ? Color.white : Color.secondary)
-            .background(Capsule().fill(filled ? Theme.accent : Color.secondary.opacity(0.15)))
+        HStack(spacing: 4) {
+            if let icon {
+                Image(systemName: icon)
+                    .font(.system(size: 9, weight: .bold))
+            }
+            Text(text)
+                .font(.system(size: 10.5, weight: .semibold))
+        }
+        .padding(.horizontal, 8)
+        .padding(.vertical, 3)
+        .foregroundStyle(fg)
+        .background(Capsule().fill(bg))
+    }
+
+    private var fg: Color {
+        if filled {
+            switch tone {
+            case .accent: return .white
+            case .green: return Theme.green
+            case .neutral: return Color.white.opacity(0.85)
+            case .warn: return Theme.warn
+            }
+        } else {
+            return Color.white.opacity(0.55)
+        }
+    }
+
+    private var bg: Color {
+        if filled {
+            switch tone {
+            case .accent: return Theme.accent
+            case .green: return Theme.greenSoft
+            case .neutral: return Color.white.opacity(0.12)
+            case .warn: return Theme.warn.opacity(0.18)
+            }
+        } else {
+            return Color.white.opacity(0.08)
+        }
     }
 }
 
@@ -70,16 +142,23 @@ struct Callout: View {
     var tint: Color = Theme.warn
     var body: some View {
         HStack(alignment: .top, spacing: 10) {
-            Image(systemName: systemImage).foregroundStyle(tint).font(.system(size: 15))
+            Image(systemName: systemImage)
+                .foregroundStyle(tint)
+                .font(.system(size: 15, weight: .semibold))
             VStack(alignment: .leading, spacing: 3) {
-                Text(title).font(.system(size: 12, weight: .semibold))
-                Text(text).font(.system(size: 12)).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text(title)
+                    .font(.system(size: 12, weight: .semibold))
+                    .foregroundStyle(Color.white.opacity(0.92))
+                Text(text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Color.white.opacity(0.62))
+                    .fixedSize(horizontal: false, vertical: true)
             }
             Spacer(minLength: 0)
         }
         .padding(12)
-        .background(RoundedRectangle(cornerRadius: 10).fill(tint.opacity(0.08)))
-        .overlay(RoundedRectangle(cornerRadius: 10).strokeBorder(tint.opacity(0.25)))
+        .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(tint.opacity(0.10)))
+        .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(tint.opacity(0.28), lineWidth: 1))
     }
 }
 
@@ -87,10 +166,18 @@ struct ErrorLine: View {
     var text: String?
     var body: some View {
         if let text, !text.isEmpty {
-            Label(text, systemImage: "exclamationmark.triangle.fill")
-                .font(.system(size: 12))
-                .foregroundStyle(.red)
-                .fixedSize(horizontal: false, vertical: true)
+            HStack(spacing: 8) {
+                Image(systemName: "exclamationmark.triangle.fill")
+                    .foregroundStyle(Theme.danger)
+                    .font(.system(size: 12))
+                Text(text)
+                    .font(.system(size: 12))
+                    .foregroundStyle(Theme.danger)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .padding(.horizontal, 10)
+            .padding(.vertical, 7)
+            .background(RoundedRectangle(cornerRadius: 9, style: .continuous).fill(Theme.danger.opacity(0.12)))
         }
     }
 }

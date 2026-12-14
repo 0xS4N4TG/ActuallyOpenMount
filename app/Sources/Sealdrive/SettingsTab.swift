@@ -12,85 +12,154 @@ struct SettingsTab: View {
     @State private var confirmRemove = false
 
     var body: some View {
-        Form {
-            Section("Account") {
-                LabeledContent("Google account", value: model.account?.email ?? "—")
-                if let a = model.account, !a.name.isEmpty { LabeledContent("Name", value: a.name) }
-                if let a = model.account {
-                    LabeledContent("Google Drive used",
-                                   value: a.limitBytes > 0 ? "\(Fmt.bytes(a.usageBytes)) of \(Fmt.bytes(a.limitBytes))" : Fmt.bytes(a.usageBytes))
+        ScrollView {
+            VStack(alignment: .leading, spacing: 18) {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text("Settings")
+                        .font(.system(size: 20, weight: .bold))
+                        .foregroundStyle(.white)
+                    Text("Manage your Google Drive account, encryption keys, and Finder integration.")
+                        .font(.system(size: 12))
+                        .foregroundStyle(Color.white.opacity(0.55))
                 }
-                HStack {
-                    Spacer()
-                    Button("Sign Out…") { confirmSignOut = true }
-                }
-            }
 
-            Section {
-                LabeledContent("Password") {
-                    Button("Change Password…") { showPassword = true }
-                }
-                LabeledContent("Recovery key") {
-                    Button("Make a New Recovery Key…") { confirmNewKey = true }
-                }
-            } header: {
-                Text("Security")
-            } footer: {
-                Text("Your password unlocks Sealdrive on another Mac. The recovery key gets you back in if you forget the password. Neither ever leaves this Mac in readable form.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-            }
-
-            Section {
-                LabeledContent("Finder") {
+                // Account card
+                settingsCard(title: "Account") {
+                    settingsRow("Google account", value: model.account?.email ?? "—")
+                    if let a = model.account, !a.name.isEmpty {
+                        Divider().overlay(Theme.border)
+                        settingsRow("Name", value: a.name)
+                    }
+                    if let a = model.account {
+                        Divider().overlay(Theme.border)
+                        settingsRow(
+                            "Google Drive used",
+                            value: a.limitBytes > 0 ? "\(Fmt.bytes(a.usageBytes)) of \(Fmt.bytes(a.limitBytes))" : Fmt.bytes(a.usageBytes)
+                        )
+                    }
+                    Divider().overlay(Theme.border)
                     HStack {
-                        FinderStatusLine()
+                        Spacer()
+                        GlassPillButton(title: "Sign Out…", icon: "rectangle.portrait.and.arrow.right") {
+                            confirmSignOut = true
+                        }
+                    }
+                    .padding(.top, 2)
+                }
+
+                // Security card
+                settingsCard(
+                    title: "Security",
+                    footer: "Your password unlocks Sealdrive on another Mac. The recovery key gets you back in if you forget the password. Neither ever leaves this Mac in readable form."
+                ) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Password").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                            Text("Encrypts your master key in Google Drive").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.48))
+                        }
+                        Spacer()
+                        GlassPillButton(title: "Change Password…") { showPassword = true }
+                    }
+                    Divider().overlay(Theme.border)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Recovery key").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                            Text("32-character backup key for account recovery").font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.48))
+                        }
+                        Spacer()
+                        GlassPillButton(title: "Make New Key…") { confirmNewKey = true }
+                    }
+                }
+
+                // Drive & Finder card
+                settingsCard(
+                    title: "Drive & Finder",
+                    footer: "macOS keeps the files you open on this Mac and clears them automatically when the disk runs low. Files and folders you keep offline stay."
+                ) {
+                    HStack {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("Finder location").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                            FinderStatusLine()
+                        }
+                        Spacer()
                         switch model.finder.state {
                         case .on:
-                            Button("Open") { model.openDrive() }
+                            GlassPillButton(title: "Open in Finder", icon: "folder.fill", prominent: true) {
+                                model.openDrive()
+                            }
                         case .off:
-                            Button("Open System Settings") { model.finder.openSystemSettings() }
+                            GlassPillButton(title: "Open System Settings", prominent: true) {
+                                model.finder.openSystemSettings()
+                            }
                         default:
-                            Button("Add to Finder") { Task { await model.addToFinder() } }
-                                .disabled(model.working || !model.status.connected)
+                            GlassPillButton(title: "Add to Finder", prominent: true) {
+                                Task { await model.addToFinder() }
+                            }
+                            .disabled(model.working || !model.status.connected)
+                        }
+                    }
+                    Divider().overlay(Theme.border)
+                    HStack {
+                        VStack(alignment: .leading, spacing: 2) {
+                            Text("Space on this Mac").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                            Text("\(Fmt.bytes(model.finder.onMacBytes)) currently materialized")
+                                .font(.system(size: 11)).foregroundStyle(Color.white.opacity(0.48))
+                        }
+                        Spacer()
+                        GlassPillButton(title: "Free Up Space…", icon: "sparkles") {
+                            confirmClear = true
+                        }
+                        .disabled(model.working || model.finder.state != .on)
+                    }
+                    Divider().overlay(Theme.border)
+                    HStack {
+                        Spacer()
+                        Button("Remove Sealdrive from Finder…", role: .destructive) { confirmRemove = true }
+                            .buttonStyle(.plain)
+                            .font(.system(size: 12, weight: .semibold))
+                            .foregroundStyle(Theme.danger)
+                            .disabled(model.working || model.finder.state == .none)
+                    }
+                    .padding(.top, 2)
+                }
+
+                // General card
+                settingsCard(title: "General") {
+                    Toggle(isOn: Binding(get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) })) {
+                        Text("Open Sealdrive at login")
+                            .font(.system(size: 13, weight: .medium))
+                            .foregroundStyle(.white)
+                    }
+                    .toggleStyle(.switch)
+                    Divider().overlay(Theme.border)
+                    settingsRow("Quick search shortcut", value: "⌃⌥O")
+                    Divider().overlay(Theme.border)
+                    HStack {
+                        Text("Diagnostics").font(.system(size: 13, weight: .medium)).foregroundStyle(.white)
+                        Spacer()
+                        GlassPillButton(title: "Show Engine Log", icon: "doc.text") {
+                            NSWorkspace.shared.activateFileViewerSelecting([EngineClient.logURL])
                         }
                     }
                 }
-                LabeledContent("On this Mac") {
-                    HStack {
-                        Text(Fmt.bytes(model.finder.onMacBytes))
-                            .font(.system(size: 12)).foregroundStyle(.secondary)
-                        Button("Free Up Space Now…") { confirmClear = true }
-                            .disabled(model.working || model.finder.state != .on)
-                    }
-                }
-                HStack {
-                    Spacer()
-                    Button("Remove Sealdrive from Finder…", role: .destructive) { confirmRemove = true }
-                        .disabled(model.working || model.finder.state == .none)
-                }
-            } header: {
-                Text("Drive")
-            } footer: {
-                Text("macOS keeps the files you open on this Mac and clears them by itself when the disk runs low. Files and folders you keep on this Mac stay.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
-            }
 
-            Section("General") {
-                Toggle("Open Sealdrive at login", isOn: Binding(
-                    get: { model.opensAtLogin }, set: { model.setOpensAtLogin($0) }))
-                LabeledContent("Quick search", value: "⌃⌥O")
-                Button("Show Engine Log") { NSWorkspace.shared.activateFileViewerSelecting([EngineClient.logURL]) }
-            }
+                // About card
+                settingsCard(
+                    title: "About",
+                    footer: "Sealdrive encrypts your files on this Mac with rclone's crypt format and stores them in your own Google Drive."
+                ) {
+                    settingsRow("Version", value: AppConfig.version)
+                    Divider().overlay(Theme.border)
+                    settingsRow("Licence", value: "GPL-3.0, free and open source")
+                }
 
-            Section("About") {
-                LabeledContent("Version", value: AppConfig.version)
-                LabeledContent("Licence", value: "GPL-3.0, free and open source")
-                Text("Sealdrive encrypts your files on this Mac with rclone's crypt format and stores them in your own Google Drive.")
-                    .font(.system(size: 11)).foregroundStyle(.secondary)
+                ErrorLine(text: error ?? model.message)
             }
-            ErrorLine(text: error ?? model.message)
+            .padding(.horizontal, 24)
+            .padding(.top, 26)
+            .padding(.bottom, 28)
         }
-        .formStyle(.grouped)
+        .background(Theme.canvas)
         .sheet(isPresented: $showPassword) {
             ChangePasswordSheet().environmentObject(model)
         }
@@ -103,6 +172,8 @@ struct SettingsTab: View {
             }
             .padding(24)
             .frame(width: 520)
+            .background(Theme.canvas)
+            .preferredColorScheme(.dark)
         }
         .alert("Make a new recovery key?", isPresented: $confirmNewKey) {
             Button("Make New Key") { Task { await makeKey() } }
@@ -127,6 +198,45 @@ struct SettingsTab: View {
             Button("Cancel", role: .cancel) {}
         } message: {
             Text("Sealdrive leaves Finder and this Mac forgets your key. Your files stay safe in Google Drive. To sign back in you need your password or recovery key.")
+        }
+    }
+
+    private func settingsCard<Content: View>(
+        title: String,
+        footer: String? = nil,
+        @ViewBuilder content: () -> Content
+    ) -> some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text(title.uppercased())
+                .font(.system(size: 10.5, weight: .bold))
+                .tracking(0.6)
+                .foregroundStyle(Color.white.opacity(0.42))
+                .padding(.leading, 4)
+            VStack(alignment: .leading, spacing: 11) {
+                content()
+            }
+            .padding(16)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .darkBentoCard(cornerRadius: 16)
+
+            if let footer {
+                Text(footer)
+                    .font(.system(size: 11))
+                    .foregroundStyle(Color.white.opacity(0.46))
+                    .padding(.horizontal, 4)
+            }
+        }
+    }
+
+    private func settingsRow(_ label: String, value: String) -> some View {
+        HStack {
+            Text(label)
+                .font(.system(size: 13, weight: .medium))
+                .foregroundStyle(.white)
+            Spacer()
+            Text(value)
+                .font(.system(size: 12.5))
+                .foregroundStyle(Color.white.opacity(0.58))
         }
     }
 
@@ -156,15 +266,19 @@ struct ChangePasswordSheet: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
-            Text("Change your Sealdrive password").font(.system(size: 15, weight: .semibold))
+            Text("Change your Sealdrive password")
+                .font(.system(size: 16, weight: .bold))
+                .foregroundStyle(.white)
             Text("Your other Macs keep working. Use the new password the next time you set up a Mac.")
-                .font(.system(size: 12)).foregroundStyle(.secondary)
+                .font(.system(size: 12))
+                .foregroundStyle(Color.white.opacity(0.58))
             PasswordFields(password: $password, confirm: $confirm, ready: $ready)
             ErrorLine(text: error)
             HStack {
                 Spacer()
-                Button("Cancel") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("Change Password") {
+                GlassPillButton(title: "Cancel") { dismiss() }
+                    .keyboardShortcut(.cancelAction)
+                GlassPillButton(title: "Change Password", prominent: true) {
                     Task {
                         busy = true
                         defer { busy = false }
@@ -178,6 +292,8 @@ struct ChangePasswordSheet: View {
             }
         }
         .padding(22)
-        .frame(width: 420)
+        .frame(width: 430)
+        .background(Theme.canvas)
+        .preferredColorScheme(.dark)
     }
 }

@@ -107,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         // leaving a big gap under the menu bar.
         host.sizingOptions = [.preferredContentSize]
         popover.contentViewController = host
+        popover.appearance = NSAppearance(named: .darkAqua)
         popover.behavior = .transient
         popover.animates = true
     }
@@ -186,13 +187,18 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
     func showWindow(tab: WindowTab?) {
         if let tab { model.tab = tab }
         if window == nil {
-            let host = NSHostingController(rootView: MainWindowView().environmentObject(model))
+            let root = MainWindowView(openSearch: { [weak self] in self?.toggleSearch() })
+                .environmentObject(model)
+            let host = NSHostingController(rootView: root)
             let w = NSWindow(contentViewController: host)
             w.title = "Sealdrive"
-            w.setContentSize(NSSize(width: 780, height: 540))
-            w.minSize = NSSize(width: 640, height: 440)
+            w.titleVisibility = .hidden
+            w.setContentSize(NSSize(width: 940, height: 640))
+            w.minSize = NSSize(width: 760, height: 520)
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
             w.titlebarAppearsTransparent = true
+            w.backgroundColor = Theme.nsCanvas
+            w.appearance = NSAppearance(named: .darkAqua)
             w.isReleasedWhenClosed = false
             w.setFrameAutosaveName("SealdriveMain")
             w.center()
