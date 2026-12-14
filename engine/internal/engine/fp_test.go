@@ -92,7 +92,7 @@ func TestFileProviderAPI(t *testing.T) {
 	if err != nil || fi.Mode().Perm() != 0o600 {
 		t.Fatalf("endpoint file: %v %v", fi, err)
 	}
-	RemoveEndpoint(cfg.SupportDir)
+	RemoveEndpoint(cfg.SupportDir, Endpoint{Port: 1, Token: cfg.APIToken, EngineGen: "g"})
 	if _, err := os.Stat(filepath.Join(cfg.SupportDir, "fp-endpoint.json")); !os.IsNotExist(err) {
 		t.Fatal("endpoint file left behind")
 	}

@@ -190,15 +190,19 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             let root = MainWindowView(openSearch: { [weak self] in self?.toggleSearch() })
                 .environmentObject(model)
             let host = NSHostingController(rootView: root)
+            // Let SwiftUI's .toolbar and navigation titles drive the window's
+            // own toolbar, so on macOS 26 it is the native Liquid Glass bar
+            // (grouped glass controls, floating inset sidebar), not a
+            // painted strip.
+            if #available(macOS 14.0, *) {
+                host.sceneBridgingOptions = [.toolbars, .title]
+            }
             let w = NSWindow(contentViewController: host)
             w.title = "Sealdrive"
-            w.titleVisibility = .hidden
-            w.setContentSize(NSSize(width: 940, height: 640))
-            w.minSize = NSSize(width: 760, height: 520)
+            w.setContentSize(NSSize(width: 960, height: 640))
+            w.minSize = NSSize(width: 780, height: 520)
             w.styleMask = [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView]
-            w.titlebarAppearsTransparent = true
-            w.backgroundColor = Theme.nsCanvas
-            w.appearance = NSAppearance(named: .darkAqua)
+            w.toolbarStyle = .unified
             w.isReleasedWhenClosed = false
             w.setFrameAutosaveName("SealdriveMain")
             w.center()

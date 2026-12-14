@@ -69,10 +69,11 @@ func main() {
 	// The Finder extension finds the engine through this file (it can't
 	// read our stdout). A new engineGen tells it the engine restarted.
 	if cfg.SupportDir != "" {
-		if err := engine.WriteEndpoint(cfg.SupportDir, engine.Endpoint{Port: port, Token: cfg.APIToken, EngineGen: strconv.FormatInt(time.Now().UnixNano(), 36)}); err != nil {
+		ep := engine.Endpoint{Port: port, Token: cfg.APIToken, EngineGen: strconv.FormatInt(time.Now().UnixNano(), 36)}
+		if err := engine.WriteEndpoint(cfg.SupportDir, ep); err != nil {
 			log.Printf("write fp-endpoint.json: %v", err)
 		}
-		defer engine.RemoveEndpoint(cfg.SupportDir)
+		defer engine.RemoveEndpoint(cfg.SupportDir, ep)
 	}
 	out, _ := json.Marshal(map[string]any{"port": port, "version": version})
 	fmt.Println(string(out))

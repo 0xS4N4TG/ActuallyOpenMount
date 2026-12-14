@@ -265,7 +265,19 @@ func WriteEndpoint(supportDir string, ep Endpoint) error {
 
 // RemoveEndpoint deletes fp-endpoint.json when the engine stops, so the
 // extension reports the drive as unreachable instead of trying a dead
-// port.
-func RemoveEndpoint(supportDir string) {
-	_ = os.Remove(filepath.Join(supportDir, "fp-endpoint.json"))
+// port. It only deletes the file if it is still this engine's: when the
+// app restarts, the old engine often stops after the new one wrote its
+// endpoint, and deleting that left Finder unable to reach the engine (new
+// files dropped in Finder never uploaded).
+func RemoveEndpoint(supportDir string, mine Endpoint) {
+	p := filepath.Join(supportDir, "fp-endpoint.json")
+	b, err := os.ReadFile(p)
+	if err != nil {
+		return
+	}
+	var cur Endpoint
+	if json.Unmarshal(b, &cur) != nil || cur.Port != mine.Port || cur.EngineGen != mine.EngineGen {
+		return
+	}
+	_ = os.Remove(p)
 }

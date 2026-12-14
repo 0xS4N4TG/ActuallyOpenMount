@@ -1,122 +1,106 @@
+import Charts
 import SwiftUI
 import UniformTypeIdentifiers
 
+/// Browse the drive inside the app: a native, sortable table with the
+/// standard search field in the toolbar. Finder is the main way to use the
+/// drive; this view adds search, versions and Keep on This Mac.
 struct FilesTab: View {
     @EnvironmentObject var model: AppModel
     @State private var items: [FileItem] = []
-    @State private var selection: FileItem.ID?
+    @State private var selection: Set<FileItem.ID> = []
+    @State private var sortOrder = [KeyPathComparator(\FileItem.name, comparator: .localizedStandard)]
     @State private var query = ""
     @State private var loading = false
     @State private var error: String?
     @State private var confirmDelete: FileItem?
     @State private var versionsFor: FileItem?
-    @State private var viewMode: ViewMode = .grid
-    @State private var sortMode: SortMode = .name
     @State private var dropTargeted = false
 
-    enum ViewMode: String, CaseIterable {
-        case grid, list
-        var icon: String { self == .grid ? "square.grid.2x2" : "list.bullet" }
+    /// Folders first, then the chosen sort.
+    private var rows: [FileItem] {
+        let sorted = items.sorted(using: sortOrder)
+        return sorted.filter(\.isDir) + sorted.filter { !$0.isDir }
     }
 
-    enum SortMode: String, CaseIterable {
-        case name = "Name"
-        case modified = "Date"
-        case size = "Size"
+    private var title: String {
+        if !query.isEmpty { return "Search" }
+        return model.browsePath.isEmpty ? "Files" : (model.browsePath as NSString).lastPathComponent
     }
-
-    private var path: String {
-        get { model.browsePath }
-    }
-
-    private var sortedItems: [FileItem] {
-        items.sorted { a, b in
-            if a.isDir != b.isDir { return a.isDir }
-            switch sortMode {
-            case .name:
-                return a.name.localizedCaseInsensitiveCompare(b.name) == .orderedAscending
-            case .modified:
-                return (a.modified ?? .distantPast) > (b.modified ?? .distantPast)
-            case .size:
-                return a.size > b.size
-            }
-        }
-    }
-
-    private var folders: [FileItem] { sortedItems.filter(\.isDir) }
-    private var files: [FileItem] { sortedItems.filter { !$0.isDir } }
-    private var selected: FileItem? { items.first { $0.id == selection } }
 
     var body: some View {
-        ZStack(alignment: .bottom) {
-            VStack(spacing: 0) {
-                toolbar
-                Divider().overlay(Theme.border)
-                if !model.status.connected {
-                    VStack(spacing: 12) {
-                        Image(systemName: "externaldrive.badge.exclamationmark")
-                            .font(.system(size: 30))
-                            .foregroundStyle(Color.white.opacity(0.35))
-                        Text("Connect the drive to browse your files.")
-                            .foregroundStyle(Color.white.opacity(0.6))
-                        GlassPillButton(title: "Connect", icon: "bolt.fill", prominent: true) {
-                            Task { await model.connect() }
-                        }
-                    }
-                    .frame(maxWidth: .infinity, maxHeight: .infinity)
-                } else if sortedItems.isEmpty && !loading {
-                    emptyState
+        Group {
+            if !model.status.connected {
+                EmptyState(title: "Sealdrive is locked", systemImage: "lock",
+                           text: "Unlock it to browse your files.") {
+                    Button("Unlock") { Task { await model.connect() } }
+                        .glassButton(prominent: true)
+                }
+            } else if rows.isEmpty && !loading {
+                if query.isEmpty {
+                    EmptyState(title: model.browsePath.isEmpty ? "No files yet" : "This folder is empty",
+                               systemImage: "externaldrive",
+                               text: "Drag files here or into Sealdrive in Finder. They're encrypted on this Mac first.")
                 } else {
-                    if viewMode == .grid {
-                        gridContent
-                    } else {
-                        listContent
-                    }
+                    EmptyState(title: "No results", systemImage: "magnifyingglass",
+                               text: "Nothing in Sealdrive matches “\(query)”.")
                 }
-                if let error {
-                    ErrorLine(text: error)
-                        .padding(.horizontal, 20)
-                        .padding(.bottom, 10)
+            } else {
+                table
+            }
+        }
+        .navigationTitle(title)
+        .navigationSubtitle(subtitle)
+        .searchable(text: $query, placement: .toolbar, prompt: "Search Sealdrive")
+        .toolbar {
+            ToolbarItem(placement: .navigation) {
+                Button {
+                    selection = []
+                    model.browsePath = (model.browsePath as NSString).deletingLastPathComponent
+                } label: {
+                    Label("Back", systemImage: "chevron.left")
                 }
+                .help("Enclosing folder")
+                .disabled(model.browsePath.isEmpty || !query.isEmpty)
             }
-            .background(Theme.canvas)
-
-            // Floating Liquid Glass action bar when an item is selected
-            if let s = selected {
-                floatingSelectionBar(for: s)
-                    .padding(.bottom, 16)
-                    .transition(.move(edge: .bottom).combined(with: .opacity))
-            }
-
-            // Drag-and-drop overlay
+        }
+        .overlay {
             if dropTargeted {
-                RoundedRectangle(cornerRadius: 18, style: .continuous)
-                    .strokeBorder(Theme.accent, style: StrokeStyle(lineWidth: 2, dash: [8, 6]))
-                    .background(RoundedRectangle(cornerRadius: 18, style: .continuous).fill(Theme.accent.opacity(0.10)))
-                    .overlay(
-                        VStack(spacing: 8) {
-                            Image(systemName: "lock.doc.fill")
-                                .font(.system(size: 28))
-                                .foregroundStyle(Theme.accent)
-                            Text("Drop to encrypt & upload to Sealdrive")
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(.white)
-                        }
-                        .padding(20)
-                        .liquidGlassSurface(cornerRadius: 16)
-                    )
-                    .padding(16)
+                RoundedRectangle(cornerRadius: 12, style: .continuous)
+                    .strokeBorder(Color.accentColor, lineWidth: 2)
+                    .background(Color.accentColor.opacity(0.06), in: RoundedRectangle(cornerRadius: 12, style: .continuous))
+                    .overlay {
+                        Label("Drop to add to \(model.browsePath.isEmpty ? "Sealdrive" : title)", systemImage: "lock.fill")
+                            .font(.headline)
+                            .foregroundStyle(Color.accentColor)
+                            .padding(.horizontal, 18)
+                            .padding(.vertical, 10)
+                            .liquidGlassCapsule()
+                    }
+                    .padding(8)
                     .allowsHitTesting(false)
             }
         }
-        .animation(.spring(response: 0.25, dampingFraction: 0.82), value: selection)
+        .overlay(alignment: .bottom) {
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill")
+                    .foregroundStyle(.orange)
+                    .padding(.horizontal, 14)
+                    .padding(.vertical, 8)
+                    .liquidGlassCapsule()
+                    .padding(12)
+            }
+        }
         .onDrop(of: [UTType.fileURL], isTargeted: $dropTargeted) { providers in
             model.handleDrop(providers: providers)
             return true
         }
-        .task(id: "\(model.browsePath)|\(model.status.connected)") { await load() }
-        .onChange(of: query) { _ in Task { await load() } }
-        .onDeleteCommand { if let s = selected { confirmDelete = s } }
+        // One load per folder, connection or (debounced) query change.
+        .task(id: "\(model.browsePath)|\(model.status.connected)|\(query)") {
+            if !query.isEmpty { try? await Task.sleep(nanoseconds: 200_000_000) }
+            guard !Task.isCancelled else { return }
+            await load()
+        }
         .alert("Delete “\(confirmDelete?.name ?? "")”?", isPresented: Binding(
             get: { confirmDelete != nil }, set: { if !$0 { confirmDelete = nil } })) {
             Button("Delete", role: .destructive) {
@@ -131,386 +115,68 @@ struct FilesTab: View {
         }
     }
 
-    // MARK: Toolbar
-
-    private var toolbar: some View {
-        HStack(spacing: 10) {
-            Button { goUp() } label: {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(path.isEmpty || !query.isEmpty ? Color.white.opacity(0.25) : Color.white.opacity(0.85))
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Color.white.opacity(0.07)))
-            }
-            .buttonStyle(.plain)
-            .disabled(path.isEmpty || !query.isEmpty)
-            .help("Back")
-
-            breadcrumb
-
-            Spacer(minLength: 8)
-
-            // OpenMount "10 items · 0 B on Mac" summary pill
-            HStack(spacing: 6) {
-                Text(query.isEmpty ? Fmt.items(items.count) : "\(items.count) found")
-                    .foregroundStyle(Color.white.opacity(0.65))
-                Text("·").foregroundStyle(Color.white.opacity(0.35))
-                Text("\(Fmt.bytes(model.finder.onMacBytes)) on Mac")
-                    .foregroundStyle(model.finder.onMacBytes == 0 ? Theme.green : Color.white.opacity(0.85))
-            }
-            .font(.system(size: 11, weight: .semibold, design: .rounded))
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5)
-            .background(Capsule().fill(Color.white.opacity(0.06)))
-
-            // Search box
-            HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass")
-                    .font(.system(size: 11))
-                    .foregroundStyle(Color.white.opacity(0.45))
-                TextField("Filter files…", text: $query)
-                    .textFieldStyle(.plain)
-                    .font(.system(size: 12))
-                    .foregroundStyle(.white)
-                if !query.isEmpty {
-                    Button { query = "" } label: {
-                        Image(systemName: "xmark.circle.fill")
-                            .font(.system(size: 11))
-                            .foregroundStyle(Color.white.opacity(0.45))
-                    }
-                    .buttonStyle(.plain)
-                }
-            }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 5.5)
-            .frame(width: 165)
-            .background(Capsule().fill(Color.white.opacity(0.07)))
-            .overlay(Capsule().strokeBorder(Theme.border, lineWidth: 1))
-
-            // Sort menu
-            Menu {
-                ForEach(SortMode.allCases, id: \.self) { m in
-                    Button {
-                        sortMode = m
-                    } label: {
-                        if sortMode == m {
-                            Label(m.rawValue, systemImage: "checkmark")
-                        } else {
-                            Text(m.rawValue)
-                        }
-                    }
-                }
-            } label: {
-                HStack(spacing: 4) {
-                    Image(systemName: "arrow.up.arrow.down")
-                        .font(.system(size: 10.5, weight: .semibold))
-                    Text(sortMode.rawValue)
-                        .font(.system(size: 11, weight: .semibold))
-                }
-                .foregroundStyle(Color.white.opacity(0.8))
-                .padding(.horizontal, 9)
-                .padding(.vertical, 5.5)
-                .background(Capsule().fill(Color.white.opacity(0.07)))
-            }
-            .menuStyle(.borderlessButton)
-            .fixedSize()
-
-            // Grid / List Liquid Glass toggle
-            HStack(spacing: 2) {
-                ForEach(ViewMode.allCases, id: \.self) { mode in
-                    Button {
-                        withAnimation(.easeOut(duration: 0.14)) { viewMode = mode }
-                    } label: {
-                        Image(systemName: mode.icon)
-                            .font(.system(size: 11.5, weight: .semibold))
-                            .foregroundStyle(viewMode == mode ? Theme.inkDark : Color.white.opacity(0.62))
-                            .frame(width: 28, height: 24)
-                            .background(Capsule().fill(viewMode == mode ? Theme.lightCard : Color.clear))
-                    }
-                    .buttonStyle(.plain)
-                    .help(mode == .grid ? "Grid view" : "List view")
-                }
-            }
-            .padding(2.5)
-            .liquidGlassCapsule()
-
-            Button { pickFilesToUpload(model: model) } label: {
-                Image(systemName: "plus")
-                    .font(.system(size: 12, weight: .bold))
-                    .foregroundStyle(.white)
-                    .frame(width: 28, height: 28)
-                    .background(Circle().fill(Theme.accent))
-            }
-            .buttonStyle(.plain)
-            .help("Drop / upload files")
-
-            Button { Task { await load() } } label: {
-                if loading {
-                    ProgressView().controlSize(.mini).frame(width: 28, height: 28)
-                } else {
-                    Image(systemName: "arrow.clockwise")
-                        .font(.system(size: 11.5, weight: .semibold))
-                        .foregroundStyle(Color.white.opacity(0.75))
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(Color.white.opacity(0.07)))
-                }
-            }
-            .buttonStyle(.plain)
-            .help("Refresh")
-        }
-        .padding(.horizontal, 20)
-        .padding(.top, 24)
-        .padding(.bottom, 12)
+    private var subtitle: String {
+        if loading { return "Loading…" }
+        let n = rows.count
+        return n == 1 ? "1 item" : "\(n) items"
     }
 
-    private var breadcrumb: some View {
-        HStack(spacing: 4) {
-            Button("Sealdrive") {
-                model.browsePath = ""
-                query = ""
-                selection = nil
-            }
-            .buttonStyle(.plain)
-            .font(.system(size: 14, weight: path.isEmpty ? .bold : .medium))
-            .foregroundStyle(path.isEmpty ? .white : Color.white.opacity(0.62))
-
-            let parts = path.split(separator: "/").map(String.init)
-            ForEach(Array(parts.enumerated()), id: \.offset) { i, part in
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 9, weight: .semibold))
-                    .foregroundStyle(Color.white.opacity(0.35))
-                Button(part) {
-                    model.browsePath = parts[0...i].joined(separator: "/")
-                    query = ""
-                    selection = nil
-                }
-                .buttonStyle(.plain)
-                .font(.system(size: 14, weight: i == parts.count - 1 ? .bold : .medium))
-                .foregroundStyle(i == parts.count - 1 ? .white : Color.white.opacity(0.62))
-            }
-        }
-        .lineLimit(1)
-    }
-
-    // MARK: Grid View (OpenMount + Tactile Folder Cards + #F3F5F7 File Cards)
-
-    private var gridContent: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 22) {
-                if !folders.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("FOLDERS")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(Color.white.opacity(0.40))
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 165, maximum: 220), spacing: 14)], spacing: 14) {
-                            ForEach(folders) { item in
-                                TactileFolderCard(
-                                    name: item.name,
-                                    subtitle: (item.offline ?? false) ? "Kept on Mac" : "0 B on Mac",
-                                    isOffline: item.offline ?? false,
-                                    isSelected: selection == item.id
-                                ) {
-                                    primary(item)
-                                }
-                                .onTapGesture { selection = item.id }
-                                .contextMenu { itemMenu(for: item) }
-                            }
-                        }
-                    }
-                }
-
-                if !files.isEmpty {
-                    VStack(alignment: .leading, spacing: 10) {
-                        Text("FILES")
-                            .font(.system(size: 10.5, weight: .bold))
-                            .tracking(0.6)
-                            .foregroundStyle(Color.white.opacity(0.40))
-                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 175, maximum: 230), spacing: 12)], spacing: 12) {
-                            ForEach(files) { item in
-                                FileBentoCard(item: item, isSelected: selection == item.id) {
-                                    primary(item)
-                                }
-                                .onTapGesture { selection = item.id }
-                                .contextMenu { itemMenu(for: item) }
-                            }
-                        }
-                    }
-                }
-            }
-            .padding(.horizontal, 22)
-            .padding(.top, 18)
-            .padding(.bottom, selected == nil ? 28 : 84)
-        }
-        .onTapGesture { selection = nil }
-    }
-
-    // MARK: List View (OpenMount Screenshot 1 style — crisp rows + vibrant blue pill selection)
-
-    private var listContent: some View {
-        ScrollView {
-            VStack(spacing: 4) {
-                // Column header
-                HStack(spacing: 12) {
-                    Text("Name").frame(maxWidth: .infinity, alignment: .leading)
-                    Text("Size").frame(width: 82, alignment: .trailing)
-                    Text("Modified").frame(width: 136, alignment: .trailing)
-                    Text("On Mac").frame(width: 96, alignment: .trailing)
-                }
-                .font(.system(size: 11, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.42))
-                .padding(.horizontal, 14)
-                .padding(.vertical, 8)
-
-                ForEach(sortedItems) { item in
-                    let isSel = selection == item.id
-                    HStack(spacing: 12) {
-                        HStack(spacing: 10) {
-                            Image(systemName: fileIcon(item.name, isDir: item.isDir))
-                                .font(.system(size: 14, weight: .semibold))
-                                .foregroundStyle(isSel ? .white : (item.isDir ? Theme.folderColors(for: item.name).top : Color.white.opacity(0.75)))
-                                .frame(width: 20)
-                            VStack(alignment: .leading, spacing: 1) {
-                                Text(item.name)
-                                    .font(.system(size: 13, weight: .medium))
-                                    .foregroundStyle(.white)
-                                    .lineLimit(1)
-                                if !query.isEmpty {
-                                    Text((item.path as NSString).deletingLastPathComponent)
-                                        .font(.system(size: 10.5))
-                                        .foregroundStyle(isSel ? Color.white.opacity(0.78) : Color.white.opacity(0.45))
-                                        .lineLimit(1)
-                                }
-                            }
-                        }
-                        .frame(maxWidth: .infinity, alignment: .leading)
-
-                        Text(item.isDir ? "—" : Fmt.bytes(item.size))
-                            .font(.system(size: 12, design: .rounded))
-                            .foregroundStyle(isSel ? .white.opacity(0.92) : Color.white.opacity(0.58))
-                            .frame(width: 82, alignment: .trailing)
-
-                        Text(Fmt.date(item.modified))
-                            .font(.system(size: 11.5))
-                            .foregroundStyle(isSel ? .white.opacity(0.85) : Color.white.opacity(0.48))
-                            .frame(width: 136, alignment: .trailing)
-
-                        onMacCell(item, selected: isSel)
-                            .frame(width: 96, alignment: .trailing)
-                    }
-                    .padding(.horizontal, 14)
-                    .padding(.vertical, 9)
-                    .background(
-                        RoundedRectangle(cornerRadius: 10, style: .continuous)
-                            .fill(isSel ? Theme.accent : Color.white.opacity(0.025))
-                    )
-                    .contentShape(Rectangle())
-                    .onTapGesture(count: 2) { primary(item) }
-                    .onTapGesture { selection = item.id }
-                    .contextMenu { itemMenu(for: item) }
-                }
-            }
-            .padding(.horizontal, 18)
-            .padding(.top, 10)
-            .padding(.bottom, selected == nil ? 28 : 84)
-        }
-        .onTapGesture { selection = nil }
-    }
-
-    @ViewBuilder
-    private func onMacCell(_ item: FileItem, selected: Bool) -> some View {
-        if item.offline ?? false {
-            Badge(text: "Offline", filled: true, tone: selected ? .neutral : .green, icon: "checkmark")
-        } else if item.isDir {
-            Text("—").font(.system(size: 12)).foregroundStyle(selected ? .white.opacity(0.7) : Color.white.opacity(0.35))
-        } else if let n = item.onMac, n > 0 {
-            Text(Fmt.bytes(n))
-                .font(.system(size: 11.5, design: .rounded))
-                .foregroundStyle(selected ? .white.opacity(0.88) : Color.white.opacity(0.55))
-        } else {
-            Text("Online")
-                .font(.system(size: 10.5, weight: .semibold))
-                .foregroundStyle(selected ? .white.opacity(0.85) : Color.white.opacity(0.45))
-                .padding(.horizontal, 8)
-                .padding(.vertical, 3)
-                .background(Capsule().fill(selected ? Color.white.opacity(0.18) : Color.white.opacity(0.06)))
-        }
-    }
-
-    // MARK: Floating Liquid Glass Selection Bar
-
-    private func floatingSelectionBar(for item: FileItem) -> some View {
-        GlassGroup(spacing: 8) {
-            HStack(spacing: 10) {
-                HStack(spacing: 7) {
+    private var table: some View {
+        Table(rows, selection: $selection, sortOrder: $sortOrder) {
+            TableColumn("Name", value: \.name, comparator: .localizedStandard) { item in
+                HStack(spacing: 8) {
                     Image(systemName: fileIcon(item.name, isDir: item.isDir))
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
+                        .foregroundStyle(item.isDir ? Color.accentColor : .secondary)
+                        .frame(width: 18)
                     Text(item.name)
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(.white)
                         .lineLimit(1)
-                        .frame(maxWidth: 160, alignment: .leading)
-                }
-                .padding(.trailing, 4)
-
-                Divider().frame(height: 16).overlay(Color.white.opacity(0.15))
-
-                GlassPillButton(title: item.isDir ? "Open" : "Open", icon: "arrow.up.right.square") {
-                    primary(item)
-                }
-                GlassPillButton(title: "Finder", icon: "folder") {
-                    model.reveal(item.path)
-                }
-                GlassPillButton(
-                    title: (item.offline ?? false) ? "Online Only" : "Keep Offline",
-                    icon: (item.offline ?? false) ? "icloud" : "arrow.down.circle"
-                ) {
-                    Task { await setOffline(item, !(item.offline ?? false)) }
-                }
-                if !item.isDir {
-                    GlassPillButton(title: "Versions", icon: "clock.arrow.circlepath") {
-                        versionsFor = item
+                        .truncationMode(.middle)
+                    if item.offline ?? false {
+                        Image(systemName: "arrow.down.circle.fill")
+                            .foregroundStyle(.secondary)
+                            .help("Kept on this Mac")
                     }
                 }
-                Button {
-                    confirmDelete = item
-                } label: {
-                    Image(systemName: "trash")
-                        .font(.system(size: 12, weight: .semibold))
-                        .foregroundStyle(Theme.danger)
-                        .frame(width: 28, height: 28)
-                        .background(Circle().fill(Theme.danger.opacity(0.16)))
-                }
-                .buttonStyle(.plain)
-                .help("Delete")
             }
-            .padding(.horizontal, 14)
-            .padding(.vertical, 9)
-            .liquidGlassCapsule()
-            .shadow(color: .black.opacity(0.42), radius: 18, y: 8)
+            .width(min: 220, ideal: 340)
+
+            TableColumn("Size", value: \.size) { item in
+                Text(item.isDir ? "—" : Fmt.bytes(item.size))
+                    .foregroundStyle(.secondary)
+                    .monospacedDigit()
+            }
+            .width(min: 70, ideal: 90)
+
+            TableColumn("On This Mac", value: \.onMacKey) { item in
+                Text(onMacText(item))
+                    .foregroundStyle(.secondary)
+            }
+            .width(min: 90, ideal: 110)
+
+            TableColumn("Modified", value: \.modifiedKey) { item in
+                Text(item.modified.map { Fmt.relative($0) } ?? "—")
+                    .foregroundStyle(.secondary)
+            }
+            .width(min: 90, ideal: 130)
+        }
+        .contextMenu(forSelectionType: FileItem.ID.self) { ids in
+            if let id = ids.first, let item = items.first(where: { $0.id == id }) {
+                itemMenu(for: item)
+            }
+        } primaryAction: { ids in
+            if let id = ids.first, let item = items.first(where: { $0.id == id }) { primary(item) }
+        }
+        .onDeleteCommand {
+            if let id = selection.first, let item = items.first(where: { $0.id == id }) { confirmDelete = item }
         }
     }
 
-    private var emptyState: some View {
-        VStack(spacing: 12) {
-            Image(systemName: query.isEmpty ? "tray" : "magnifyingglass")
-                .font(.system(size: 32))
-                .foregroundStyle(Color.white.opacity(0.28))
-            Text(query.isEmpty ? "This folder is empty" : "No files match “\(query)”")
-                .font(.system(size: 14, weight: .semibold))
-                .foregroundStyle(Color.white.opacity(0.75))
-            if query.isEmpty {
-                Text("Drag files anywhere here to encrypt them on your Mac and upload.")
-                    .font(.system(size: 12))
-                    .foregroundStyle(Color.white.opacity(0.45))
-                GlassPillButton(title: "Drop File", icon: "plus", prominent: true) {
-                    pickFilesToUpload(model: model)
-                }
-                .padding(.top, 4)
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    private func onMacText(_ item: FileItem) -> String {
+        if item.isDir { return (item.offline ?? false) ? "Kept" : "—" }
+        if item.offline ?? false { return "Kept" }
+        let b = item.onMac ?? 0
+        if b <= 0 { return "Online only" }
+        return b >= item.size ? "Downloaded" : Fmt.bytes(b)
     }
 
     @ViewBuilder
@@ -531,16 +197,11 @@ struct FilesTab: View {
     private func primary(_ item: FileItem) {
         if item.isDir {
             query = ""
-            selection = nil
+            selection = []
             model.browsePath = item.path
         } else {
             model.open(item.path)
         }
-    }
-
-    private func goUp() {
-        selection = nil
-        model.browsePath = (model.browsePath as NSString).deletingLastPathComponent
     }
 
     private func load() async {
@@ -549,13 +210,10 @@ struct FilesTab: View {
         defer { loading = false }
         do {
             let q = query.trimmingCharacters(in: .whitespaces)
-            if q.isEmpty {
-                items = try await model.list(model.browsePath)
-            } else {
-                items = try await model.search(q, limit: 200)
-            }
+            items = q.isEmpty ? try await model.list(model.browsePath) : try await model.search(q, limit: 200)
             error = nil
         } catch let e as EngineError where e.kind == "notFound" && !model.browsePath.isEmpty {
+            error = "That folder no longer exists. Showing the top of Sealdrive."
             model.browsePath = ""
         } catch {
             self.error = (error as? EngineError)?.message ?? error.localizedDescription
@@ -566,7 +224,7 @@ struct FilesTab: View {
         do {
             try await model.delete(item.path)
             items.removeAll { $0.id == item.id }
-            if selection == item.id { selection = nil }
+            selection.remove(item.id)
         } catch {
             self.error = (error as? EngineError)?.message ?? error.localizedDescription
         }
@@ -582,7 +240,15 @@ struct FilesTab: View {
     }
 }
 
-/// Earlier versions of one file, from Google Drive's revision history.
+extension FileItem {
+    var modifiedKey: Date { modified ?? .distantPast }
+    var onMacKey: Int64 { (offline ?? false) ? .max : (onMac ?? 0) }
+}
+
+// MARK: - Versions
+
+/// Earlier versions of one file, from Google Drive's revision history: a
+/// chart of each version's size over time, then restore actions.
 struct VersionsSheet: View {
     @EnvironmentObject var model: AppModel
     @Environment(\.dismiss) private var dismiss
@@ -594,84 +260,117 @@ struct VersionsSheet: View {
     @State private var error: String?
     @State private var done: String?
 
+    private var chronological: [FileVersion] { versions.sorted { $0.modified < $1.modified } }
+
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        VStack(alignment: .leading, spacing: 16) {
             HStack(spacing: 12) {
-                ZStack {
-                    RoundedRectangle(cornerRadius: 10, style: .continuous)
-                        .fill(Theme.soft)
-                        .frame(width: 38, height: 38)
-                    Image(systemName: fileIcon(item.name, isDir: false))
-                        .font(.system(size: 18, weight: .semibold))
-                        .foregroundStyle(Theme.accent)
-                }
+                Image(systemName: fileIcon(item.name, isDir: false))
+                    .font(.title2)
+                    .foregroundStyle(.secondary)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Versions of “\(item.name)”")
-                        .font(.system(size: 15, weight: .bold))
-                        .foregroundStyle(.white)
-                    Text("Google Drive keeps earlier versions for 30 days, or up to 100 versions.")
-                        .font(.system(size: 11.5))
-                        .foregroundStyle(Color.white.opacity(0.55))
+                    Text(item.name)
+                        .font(.headline)
+                        .lineLimit(1)
+                        .truncationMode(.middle)
+                    Text(versions.count == 1 ? "1 version" : "\(versions.count) versions")
+                        .foregroundStyle(.secondary)
                 }
             }
+
             if loading {
-                ProgressView().frame(maxWidth: .infinity, minHeight: 170)
-            } else if versions.isEmpty {
-                Text("No earlier versions yet.")
-                    .foregroundStyle(Color.white.opacity(0.55))
-                    .frame(maxWidth: .infinity, minHeight: 170)
+                ProgressView().frame(maxWidth: .infinity, minHeight: 200)
+            } else if versions.count < 2 {
+                EmptyState(title: "No earlier versions", systemImage: "clock.arrow.circlepath",
+                           text: "When this file changes, Google Drive keeps the earlier versions for a while.")
+                    .frame(minHeight: 200)
             } else {
-                ScrollView {
-                    VStack(spacing: 8) {
-                        ForEach(versions) { v in
-                            HStack {
-                                VStack(alignment: .leading, spacing: 2) {
-                                    Text(Fmt.date(v.modified))
-                                        .font(.system(size: 12.5, weight: .semibold))
-                                        .foregroundStyle(.white)
-                                    Text("\(Fmt.relative(v.modified)) · \(Fmt.bytes(v.size))")
-                                        .font(.system(size: 11))
-                                        .foregroundStyle(Color.white.opacity(0.5))
-                                }
-                                Spacer()
-                                if v.current {
-                                    Badge(text: "Current", filled: true, tone: .green, icon: "checkmark")
-                                } else {
-                                    GlassPillButton(title: "Save Copy") {
-                                        Task { await restore(v, asCopy: true) }
-                                    }
-                                    .disabled(busy)
-                                    GlassPillButton(title: "Restore", prominent: true) {
-                                        Task { await restore(v, asCopy: false) }
-                                    }
-                                    .disabled(busy)
-                                }
+                chart
+                    .frame(height: 190)
+                List {
+                    ForEach(versions) { v in
+                        HStack {
+                            VStack(alignment: .leading, spacing: 2) {
+                                Text(Fmt.date(v.modified))
+                                Text("\(Fmt.relative(v.modified)) · \(Fmt.bytes(v.size))")
+                                    .font(.caption)
+                                    .foregroundStyle(.secondary)
                             }
-                            .padding(.horizontal, 12)
-                            .padding(.vertical, 10)
-                            .darkBentoCard(cornerRadius: 12)
+                            Spacer()
+                            if v.current {
+                                Text("Current")
+                                    .foregroundStyle(.secondary)
+                            } else {
+                                Button("Save Copy") { Task { await restore(v, asCopy: true) } }
+                                    .glassButton()
+                                    .disabled(busy)
+                                Button("Restore") { Task { await restore(v, asCopy: false) } }
+                                    .glassButton(prominent: true)
+                                    .disabled(busy)
+                            }
                         }
                     }
                 }
-                .frame(minHeight: 200, maxHeight: 280)
+                .listStyle(.inset)
+                .frame(minHeight: 140, maxHeight: 220)
             }
+
             if let done {
-                Label(done, systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(Theme.green)
-                    .font(.system(size: 12, weight: .medium))
+                Label(done, systemImage: "checkmark.circle.fill").foregroundStyle(.green)
             }
-            ErrorLine(text: error)
+            if let error {
+                Label(error, systemImage: "exclamationmark.triangle.fill").foregroundStyle(.orange)
+            }
             HStack {
                 Spacer()
-                GlassPillButton(title: "Done", prominent: true) { dismiss() }
+                Button("Done") { dismiss() }
                     .keyboardShortcut(.defaultAction)
+                    .glassButton(prominent: true)
             }
         }
         .padding(20)
-        .frame(width: 500)
-        .background(Theme.canvas)
-        .preferredColorScheme(.dark)
+        .frame(width: 560)
         .task { await load() }
+    }
+
+    /// One rounded column per version, by date; the current version is the
+    /// accent colour and labelled.
+    private var chart: some View {
+        Chart(chronological) { v in
+            BarMark(
+                x: .value("Version", Fmt.date(v.modified)),
+                y: .value("Size", Double(v.size)),
+                width: .ratio(0.55)
+            )
+            .clipShape(RoundedRectangle(cornerRadius: 10, style: .continuous))
+            .foregroundStyle(v.current ? AnyShapeStyle(Color.accentColor.gradient)
+                                       : AnyShapeStyle(Color.secondary.opacity(0.25)))
+            .annotation(position: .top, spacing: 6) {
+                Text(v.current ? "Current" : Fmt.bytes(v.size))
+                    .font(.caption2.weight(.semibold))
+                    .foregroundStyle(v.current ? Color.white : .secondary)
+                    .padding(.horizontal, 7)
+                    .padding(.vertical, 3)
+                    .background {
+                        if v.current {
+                            Capsule().fill(Color.accentColor)
+                        } else {
+                            Capsule().fill(Color.secondary.opacity(0.12))
+                        }
+                    }
+            }
+        }
+        .chartYAxis {
+            AxisMarks(position: .leading) { value in
+                AxisGridLine().foregroundStyle(Color.secondary.opacity(0.15))
+                AxisValueLabel {
+                    if let d = value.as(Double.self) { Text(Fmt.bytes(Int64(d))) }
+                }
+            }
+        }
+        .chartXAxis {
+            AxisMarks { _ in AxisValueLabel().font(.caption2) }
+        }
     }
 
     private func load() async {
