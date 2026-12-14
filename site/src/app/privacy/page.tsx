@@ -131,7 +131,7 @@ export default function Privacy() {
                 <h3>Who can read the copy</h3>
                 <p>
                   The encrypted copy is stored in the sharer&apos;s Drive, not ours. Anyone who has the full link can
-                  download and decrypt it until the link expires (after up to 90 days) or you turn it off. Treat a
+                  download and decrypt it until the link expires (after 7 days) or you turn it off. Treat a
                   link like the file itself. The copy is still encrypted, so someone without the key can&apos;t read
                   it.
                 </p>
@@ -209,7 +209,7 @@ export default function Privacy() {
               <section id="contact">
                 <h2>Contact</h2>
                 <p>
-                  Questions about privacy: open an issue at <a href={LINKS.issues}>github.com/0xS4N4TG/ActuallyOpenMount/issues</a>.
+                  Questions about privacy: open an issue at <a href={LINKS.issues}>github.com/0xS4N4TG/lockling/issues</a>.
                 </p>
               </section>
             </article>

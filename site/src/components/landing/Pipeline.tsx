@@ -43,7 +43,7 @@ const STOPS: { icon: string; name: string; sub: string; h: string; p: string; co
     name: "Share link",
     sub: "Only if you share",
     h: "Sharing makes a separate copy",
-    p: "A share link carries its own key after the “#”. The recipient's browser decrypts it, no account needed, and the link expires after up to 90 days.",
+    p: "A share link carries its own key after the “#”. The recipient's browser decrypts it, no account needed, and the link expires after 7 days.",
     code: `${BRAND.domain}/s#<file>.<key>\n  expires in 7 days`,
   },
 ];

@@ -36,7 +36,7 @@ const FAQ: [string, string][] = [
   ],
   [
     "How do share links work?",
-    "Sharing makes a separate encrypted copy in your Drive. The link carries its key after the “#”, which browsers never send to a server, so the recipient decrypts in their browser with no account. A link can be for one file or a folder (downloaded as a .zip) and expires after up to 90 days.",
+    "Sharing makes a separate encrypted copy in your Drive. The link carries its key after the “#”, which browsers never send to a server, so the recipient decrypts in their browser with no account. A link can be for one file or a folder (downloaded as a .zip) and expires after 7 days.",
   ],
   [
     "Does the app collect anything?",

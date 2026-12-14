@@ -5,12 +5,13 @@ import { BRAND } from "@/brand";
 import { scramble, useScrambleText, usePrefersReducedMotion } from "@/lib/scramble";
 import { Ico } from "../Icons";
 import { Illo } from "../Illo";
+import { Meadow } from "./Meadow";
 import { Win } from "./Win";
 
 const SAMPLE: [string, string, string][] = [
   ["folder", "Thesis 2027", "14 items"],
   ["folder", "Drone footage", "3 items"],
-  ["vid", "goa_sunset_4k.mov", "38.2 GB"],
+  ["vid", "meadow_4k.mov", "38.2 GB"],
   ["doc", "ctf_writeups.md", "24 KB"],
   ["doc", "passport_scan.pdf", "2.1 MB"],
 ];
@@ -176,9 +177,10 @@ function StreamCard() {
       icon="stream"
       title="Streams on demand"
       viz={
-        <Win title="goa_sunset_4k.mov" right="38.2 GB">
+        <Win title="meadow_4k.mov" right="38.2 GB">
           <div className="mbody">
             <div className="film">
+              <Meadow />
               <i style={{ left: (i / 39) * 100 + "%" }} />
             </div>
             <label className="vh" htmlFor="scrub">Jump to a point in the film</label>
@@ -203,8 +205,8 @@ function StreamCard() {
 
 /* 4. Zero bytes, Keep Downloaded, Remove Download */
 function SpaceCard() {
-  const [disk, setDisk] = useState<"none" | "opened" | "kept">("none");
-  const label = disk === "none" ? "Zero bytes on disk" : disk === "opened" ? "4.2 MB on disk, just what was read" : "2.4 GB on disk, kept";
+  const [kept, setKept] = useState(false);
+  const label = kept ? "2.4 GB on disk" : "Zero bytes on disk";
   return (
     <Card
       icon="ghost"
@@ -230,19 +232,16 @@ function SpaceCard() {
               <dd>{BRAND.name} › Research</dd>
             </dl>
             <div style={{ display: "flex", gap: 8, marginTop: 14, flexWrap: "wrap" }}>
-              <button className="mini" onClick={() => setDisk((d) => (d === "kept" ? d : "opened"))}>Open it</button>
-              {disk === "kept" ? (
-                <button className="mini" onClick={() => setDisk("none")}>Remove Download</button>
-              ) : (
-                <button className="mini" onClick={() => setDisk("kept")}>Keep Downloaded</button>
-              )}
+              <button className="mini" type="button" aria-pressed={kept} onClick={() => setKept((k) => !k)}>
+                Right-click → {kept ? "Remove Download" : "Keep Downloaded"}
+              </button>
             </div>
           </div>
         </Win>
       }
     >
-      A file shows its full size but uses zero bytes until you open it. Keep Downloaded holds a copy on your Mac, and
-      Remove Download gives the space back.
+      A file shows its full size but uses zero bytes until you open it. Right-click it and choose Keep Downloaded to hold a
+      copy on your Mac, or Remove Download to give the space back.
     </Card>
   );
 }
@@ -285,7 +284,7 @@ function DeletedCard() {
         </Win>
       }
     >
-      Deleted files wait in Recently Deleted, still encrypted, so a slip is easy to undo.
+      Deleted files wait in Recently Deleted, still encrypted. Restore them any time within 30 days.
     </Card>
   );
 }
@@ -323,14 +322,13 @@ function VersionsCard() {
 
 /* 7. Share links */
 function ShareCard() {
-  const [days, setDays] = useState(7);
   const [made, setMade] = useState(false);
   return (
     <Card
       icon="link"
       title="Shares with a link that expires"
       viz={
-        <Win title="Share link" right="one file or a folder">
+        <Win title="Finder" right="one file or a folder">
           <div className="mbody">
             <div className="infohead">
               <Ico id="folder" />
@@ -339,37 +337,27 @@ function ShareCard() {
                 <span>Folder, downloaded as a .zip</span>
               </div>
             </div>
-            <label className="kv" htmlFor="days" style={{ alignItems: "center" }}>
-              <span>Expires after</span>
-              <b>{days} {days === 1 ? "day" : "days"}</b>
-            </label>
-            <input
-              className="scrub"
-              id="days"
-              type="range"
-              min={1}
-              max={90}
-              value={days}
-              onChange={(e) => {
-                setDays(+e.target.value);
-                setMade(false);
-              }}
-            />
-            <button className="drop" type="button" onClick={() => setMade(true)} style={{ gridTemplateColumns: "minmax(0,1fr) auto" }}>
-              <span>
-                <b>{made ? "Link ready" : "Create link"}</b>
-                <small className="mono" style={{ wordBreak: "break-all" }}>
-                  {made ? `${BRAND.domain}/s#F2k9…Rt.Vb8…uA` : "The key goes after the #"}
-                </small>
-              </span>
-              <span className="kv"><b>{made ? "Ready" : ""}</b></span>
-            </button>
+            {made ? (
+              <div className="linkdone" role="status">
+                <b><Ico id="check" />Link copied · expires in 7 days</b>
+                <small className="mono">{`${BRAND.domain}/s#F2k9…Rt.Vb8…uA`}</small>
+                <button className="mini" type="button" onClick={() => setMade(false)}>Back</button>
+              </div>
+            ) : (
+              <div className="ctx" role="menu" aria-label="Right-click menu">
+                <span className="ci">Open</span>
+                <span className="ci">Get Info</span>
+                <span className="ci">Rename</span>
+                <span className="ci sep">Move to Trash</span>
+                <button className="ci hot" type="button" role="menuitem" onClick={() => setMade(true)}>Copy {BRAND.name} Link</button>
+              </div>
+            )}
           </div>
         </Win>
       }
     >
-      Send one file or a whole folder. The key sits after the “#” in the link, and whoever opens it decrypts in their
-      browser with no account. Links expire after up to 90 days.
+      Right-click a file or a folder in Finder and choose Copy {BRAND.name} Link. The link is on your clipboard at once and
+      expires after 7 days. The key sits after the “#”, and whoever opens it decrypts in their browser with no account.
     </Card>
   );
 }

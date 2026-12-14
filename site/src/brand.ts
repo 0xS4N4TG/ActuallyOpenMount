@@ -3,7 +3,7 @@
 export const BRAND = {
   name: "Lockling",
   domain: "actuallyopenmount.space",
-  repo: "https://github.com/0xS4N4TG/ActuallyOpenMount",
+  repo: "https://github.com/0xS4N4TG/lockling",
   // The app's folder in My Drive keeps its original name so existing
   // drives keep working after the rename.
   driveFolder: "Sealdrive",

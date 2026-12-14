@@ -6,12 +6,13 @@ import { noiseLine, scramble, usePrefersReducedMotion } from "@/lib/scramble";
 import { Ico } from "../Icons";
 import { Illo } from "../Illo";
 import { Logo } from "../Logo";
+import { Meadow } from "./Meadow";
 import { Win } from "./Win";
 
 const ROWS: [string, string, string][] = [
   ["folder", "Thesis 2027", "14 items"],
   ["folder", "Drone footage", "3 items"],
-  ["vid", "goa_sunset_4k.mov", "38.2 GB"],
+  ["vid", "meadow_4k.mov", "38.2 GB"],
   ["doc", "ctf_writeups.md", "24 KB"],
   ["doc", "passport_scan.pdf", "2.1 MB"],
 ];
@@ -113,9 +114,11 @@ export function PrivacySection() {
             <div className="twin">
               <Win title="Preview on your Mac">
                 <div className="mbody">
-                  <div className="film" style={{ aspectRatio: "16/8" }} />
+                  <div className="film" style={{ aspectRatio: "16/8" }}>
+                    <Meadow />
+                  </div>
                   <div className="kv" style={{ marginTop: 10 }}>
-                    <span>goa_sunset_4k.mov</span>
+                    <span>meadow_4k.mov</span>
                     <b>38.2 GB</b>
                   </div>
                 </div>

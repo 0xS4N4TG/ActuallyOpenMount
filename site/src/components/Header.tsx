@@ -26,6 +26,7 @@ export function Header() {
           <a className="tlink" href="/#features">Features</a>
           <a className="tlink" href="/#security">How it works</a>
           <a className="tlink" href="/privacy">Privacy</a>
+          <a className="tlink" href="/#pricing">Pricing</a>
           <a className="tlink" href="/#faq">Questions</a>
         </div>
         <div className="navr">
