@@ -63,12 +63,17 @@ final class FPItem: NSObject, NSFileProviderItem {
             return data.dir ? [.allowsReparenting, .allowsDeleting, .allowsContentEnumerating]
                             : [.allowsReading, .allowsReparenting, .allowsDeleting]
         }
+        var capabilities: NSFileProviderItemCapabilities = [.allowsReading, .allowsRenaming,
+            .allowsReparenting, .allowsDeleting, .allowsEvicting]
         if data.dir {
-            return [.allowsReading, .allowsContentEnumerating, .allowsAddingSubItems, .allowsRenaming,
-                    .allowsReparenting, .allowsTrashing, .allowsDeleting, .allowsEvicting]
+            capabilities.formUnion([.allowsContentEnumerating, .allowsAddingSubItems])
+        } else {
+            capabilities.insert(.allowsWriting)
         }
-        return [.allowsReading, .allowsWriting, .allowsRenaming, .allowsReparenting,
-                .allowsTrashing, .allowsDeleting, .allowsEvicting]
+        if data.noTrash != true {
+            capabilities.insert(.allowsTrashing)
+        }
+        return capabilities
     }
 
     var documentSize: NSNumber? { data.dir ? nil : NSNumber(value: data.size) }

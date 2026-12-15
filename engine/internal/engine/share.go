@@ -181,6 +181,9 @@ func (e *Engine) Share(ctx context.Context, p string, ttl time.Duration) (*Share
 	if err != nil {
 		return nil, err
 	}
+	if b.R2 != nil {
+		return nil, badRequest{errors.New("share links are available with Google Drive")}
+	}
 	p = clean(p)
 	if p == "" {
 		return nil, errors.New("the whole drive can't be shared; pick a folder or a file")

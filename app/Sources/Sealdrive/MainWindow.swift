@@ -84,9 +84,10 @@ struct Sidebar: View {
     }
 
     private func move(_ d: Int) {
-        guard let i = Self.order.firstIndex(of: model.tab) else { return }
-        let j = min(max(0, i + d), Self.order.count - 1)
-        if j != i { choose(Self.order[j]) }
+        let order = Self.order.filter { !model.usesCloudflare || $0 != .deleted }
+        guard let i = order.firstIndex(of: model.tab) else { return }
+        let j = min(max(0, i + d), order.count - 1)
+        if j != i { choose(order[j]) }
     }
 
     var body: some View {
@@ -101,7 +102,7 @@ struct Sidebar: View {
                 row(.drive, "Overview", "gauge.with.dots.needle.33percent")
                 row(.files, "Files", "externaldrive", badge: model.itemCount)
                 row(.offline, "Kept on This Mac", "arrow.down.circle")
-                row(.deleted, "Recently Deleted", "trash")
+                if !model.usesCloudflare { row(.deleted, "Recently Deleted", "trash") }
                 Spacer().frame(height: 14)
                 row(.settings, "Settings", "gearshape")
             }
@@ -362,7 +363,7 @@ struct DriveTab: View {
     private var privacy: some View {
         VStack(alignment: .leading, spacing: 8) {
             Label("Files and names are encrypted on this Mac before upload.", systemImage: "lock")
-            Label("Google stores only encrypted data, in your own Drive.", systemImage: "icloud.slash")
+            Label("\(model.storageProvider.name) stores your encrypted data.", systemImage: "icloud.slash")
             Label("Your key stays in this Mac's keychain. Nobody else has it.", systemImage: "key")
         }
         .font(.callout)
@@ -373,7 +374,7 @@ struct DriveTab: View {
 
 // MARK: - Integrity warning
 
-/// Shown when files in Google Drive don't match Sealdrive's signed list:
+/// Shown when files in \(model.storageProvider.name) don't match Sealdrive's signed list:
 /// swapped for another file, rolled back to an older version, deleted, or
 /// added from outside. Sealdrive refuses to open those files.
 struct IntegrityWarning: View {
@@ -384,12 +385,12 @@ struct IntegrityWarning: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Label("Some files in Google Drive were changed outside Lockling",
+            Label("Some files in \(model.storageProvider.name) were changed outside Lockling",
                   systemImage: "exclamationmark.shield.fill")
                 .font(.headline)
                 .foregroundStyle(Theme.danger)
             Text(model.messageKind == "tampered"
-                 ? "Lockling's signed list of your files was changed or replaced with an older one, so Lockling stays locked. This can mean someone with access to your Google account tampered with it."
+                 ? "Lockling's signed list of your files was changed or replaced with an older one, so Lockling stays locked. This can mean someone with access to your cloud account tampered with it."
                  : "Lockling won't open these files, because they don't match what this Mac last saved. Someone may have swapped them or put back an older version.")
                 .foregroundStyle(.secondary)
                 .fixedSize(horizontal: false, vertical: true)
@@ -404,7 +405,7 @@ struct IntegrityWarning: View {
                 Text("and \(problems.count - 8) more").foregroundStyle(.secondary)
             }
             HStack(alignment: .firstTextBaseline) {
-                Text("If you changed these yourself, for example by restoring an old version in Google Drive, you can keep them.")
+                Text("If you changed these yourself, for example by restoring an old version in \(model.storageProvider.name), you can keep them.")
                     .font(.callout)
                     .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
@@ -413,11 +414,11 @@ struct IntegrityWarning: View {
                     .disabled(model.working)
             }
         }
-        .confirmationDialog("Trust the files in Google Drive as they are now?", isPresented: $confirming) {
+        .confirmationDialog("Trust the files in \(model.storageProvider.name) as they are now?", isPresented: $confirming) {
             Button("Trust Current Files", role: .destructive) { Task { await model.trustCurrentFiles() } }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text("Lockling will lock, sign a new list from what is in Google Drive now, and unlock again. Only do this if you know why the files changed.")
+            Text("Lockling will lock, sign a new list from what is in \(model.storageProvider.name) now, and unlock again. Only do this if you know why the files changed.")
         }
     }
 

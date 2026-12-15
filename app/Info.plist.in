@@ -35,5 +35,9 @@
 	<string>@CLIENT_ID@</string>
 	<key>SealdriveGoogleClientSecret</key>
 	<string>@CLIENT_SECRET@</string>
+	<key>SealdriveCloudflareClientID</key>
+	<string>@CLOUDFLARE_CLIENT_ID@</string>
+	<key>SealdriveCloudflareScopes</key>
+	<string>@CLOUDFLARE_SCOPES@</string>
 </dict>
 </plist>

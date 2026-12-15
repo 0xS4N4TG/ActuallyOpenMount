@@ -14,6 +14,7 @@ struct FPItemData: Decodable {
     var metadataVersion: String
     var pinned: Bool
     var trashed: Date?
+    var noTrash: Bool?
 }
 
 struct FPPage: Decodable {

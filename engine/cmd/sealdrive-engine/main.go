@@ -90,6 +90,7 @@ func main() {
 	case <-sig:
 	}
 	_ = e.Eject()
+	e.CloseCloudCredentials()
 	ctx, cancel := context.WithTimeout(context.Background(), 5*time.Second)
 	defer cancel()
 	_ = srv.Shutdown(ctx)

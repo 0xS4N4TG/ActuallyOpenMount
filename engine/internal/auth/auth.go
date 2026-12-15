@@ -1,4 +1,4 @@
-// Package auth runs "Sign in with Google" for a desktop app: the browser
+// Package auth runs browser sign-in for a desktop app: the browser
 // opens Google's page, Google sends the user back to a one-time listener
 // on 127.0.0.1, and the code is exchanged with PKCE. No password or token
 // ever passes through anyone but Google and this Mac.
@@ -18,6 +18,7 @@ import (
 	"time"
 
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/cloud"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
 	"golang.org/x/oauth2"
 )
 
@@ -32,6 +33,7 @@ type Flow struct {
 	URL      string
 	done     chan Result
 	srv      *http.Server
+	listener net.Listener
 	once     sync.Once
 	finished Result
 }
@@ -52,31 +54,53 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 	if clientID == "" {
 		return nil, errors.New("this build has no Google client ID; see docs/google-setup.md")
 	}
-	ln, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		return nil, err
+	return start("Google", "127.0.0.1:0", "/", timeout, func(redirect string) *oauth2.Config {
+		return cloud.OAuthConfig(clientID, clientSecret, redirect)
+	}, []oauth2.AuthCodeOption{oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent")})
+}
+
+func StartCloudflare(clientID, scopes string, timeout time.Duration) (*Flow, error) {
+	if clientID == "" || scopes == "" {
+		return nil, errors.New("this build has no Cloudflare OAuth client; see docs/cloudflare-setup.md")
 	}
-	redirect := fmt.Sprintf("http://127.0.0.1:%d/", ln.Addr().(*net.TCPAddr).Port)
-	conf := cloud.OAuthConfig(clientID, clientSecret, redirect)
+	return start("Cloudflare", r2.CallbackAddress, r2.CallbackPath, timeout, func(redirect string) *oauth2.Config {
+		return r2.OAuthConfig(clientID, scopes, redirect)
+	}, nil)
+}
+
+func start(provider, address, callback string, timeout time.Duration,
+	config func(string) *oauth2.Config, options []oauth2.AuthCodeOption) (*Flow, error) {
+	ln, err := net.Listen("tcp4", address)
+	if err != nil {
+		return nil, fmt.Errorf("couldn't open the local %s sign-in callback: %w", provider, err)
+	}
+	redirect := "http://" + ln.Addr().String() + callback
+	conf := config(redirect)
 	state := random(24)
 	verifier := oauth2.GenerateVerifier()
-	f := &Flow{done: make(chan Result, 1)}
-	f.URL = conf.AuthCodeURL(state,
-		oauth2.AccessTypeOffline,
-		oauth2.SetAuthURLParam("prompt", "consent"),
-		oauth2.S256ChallengeOption(verifier))
+	f := &Flow{done: make(chan Result, 1), listener: ln}
+	f.URL = conf.AuthCodeURL(state, append(options, oauth2.S256ChallengeOption(verifier))...)
+	var exchange sync.Once
 
 	mux := http.NewServeMux()
-	mux.HandleFunc("/", func(w http.ResponseWriter, r *http.Request) {
+	mux.HandleFunc("GET "+callback, func(w http.ResponseWriter, r *http.Request) {
 		q := r.URL.Query()
-		if q.Get("state") != state {
+		if r.URL.Path != callback || q.Get("state") != state {
 			http.Error(w, "unexpected request", http.StatusBadRequest)
 			return
 		}
+		accepted := false
+		exchange.Do(func() { accepted = true })
+		if !accepted {
+			http.Error(w, "sign-in callback already received", http.StatusConflict)
+			return
+		}
+		w.Header().Set("Cache-Control", "no-store")
+		w.Header().Set("Referrer-Policy", "no-referrer")
 		w.Header().Set("Content-Type", "text/html; charset=utf-8")
 		if e := q.Get("error"); e != "" {
 			fmt.Fprintf(w, page, "Sign-in cancelled", "You can close this tab and try again in Lockling.")
-			f.finish(Result{Err: fmt.Errorf("Google sign-in was cancelled (%s)", html.EscapeString(e))})
+			f.finish(Result{Err: fmt.Errorf("%s sign-in was cancelled (%s)", provider, html.EscapeString(e))})
 			return
 		}
 		ctx, cancel := context.WithTimeout(r.Context(), 30*time.Second)
@@ -84,15 +108,15 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 		tok, err := conf.Exchange(ctx, q.Get("code"), oauth2.VerifierOption(verifier))
 		if err != nil {
 			fmt.Fprintf(w, page, "Sign-in didn't finish", "Go back to Lockling and try again.")
-			f.finish(Result{Err: fmt.Errorf("finish Google sign-in: %w", err)})
+			f.finish(Result{Err: fmt.Errorf("couldn't finish %s sign-in", provider)})
 			return
 		}
 		if tok.RefreshToken == "" {
-			fmt.Fprintf(w, page, "Sign-in didn't finish", "Google didn't allow offline access. Try again.")
-			f.finish(Result{Err: errors.New("Google returned no refresh token")})
+			fmt.Fprintf(w, page, "Sign-in didn't finish", "Offline access was unavailable. Try again.")
+			f.finish(Result{Err: fmt.Errorf("%s returned no refresh token", provider)})
 			return
 		}
-		if granted, _ := tok.Extra("scope").(string); granted != "" {
+		if granted, _ := tok.Extra("scope").(string); provider == "Google" && granted != "" {
 			if miss := cloud.MissingScopes(granted); len(miss) > 0 {
 				fmt.Fprintf(w, page, "Lockling needs both permissions", "Go back to Lockling, sign in again, and leave both Google Drive boxes ticked.")
 				f.finish(Result{Err: errors.New("Google sign-in left out a permission Lockling needs; sign in again and keep both Drive boxes ticked")})
@@ -115,6 +139,7 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 func (f *Flow) finish(r Result) {
 	f.once.Do(func() {
 		f.finished = r
+		_ = f.listener.Close()
 		f.done <- r
 		go func() {
 			time.Sleep(time.Second) // let the browser get its page

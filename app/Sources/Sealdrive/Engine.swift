@@ -9,6 +9,7 @@ struct Account: Codable, Equatable {
     var name: String
     var usageBytes: Int64
     var limitBytes: Int64
+    var bucket: String?
 }
 
 struct UploadView: Codable, Equatable {
@@ -129,6 +130,11 @@ struct DriveTotals: Codable {
     var complete: Bool
 }
 
+struct CloudflareAccount: Codable, Equatable, Identifiable {
+    var id: String
+    var name: String
+}
+
 struct SignInResult: Codable {
     var token: String
     var account: Account?
@@ -154,6 +160,8 @@ struct EngineError: LocalizedError {
 struct EngineConfig: Encodable {
     var clientId: String
     var clientSecret: String
+    var cloudflareClientId: String
+    var cloudflareScopes: String
     var supportDir: String
     var cacheDir: String
     var apiToken: String

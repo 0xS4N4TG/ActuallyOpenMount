@@ -33,6 +33,7 @@ type Account struct {
 	UserID     string `json:"userId"` // Drive permission id, stable per account
 	Email      string `json:"email"`
 	Name       string `json:"name"`
+	Bucket     string `json:"bucket,omitempty"`
 	UsageBytes int64  `json:"usageBytes"`
 	LimitBytes int64  `json:"limitBytes"` // 0 = unlimited
 }

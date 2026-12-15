@@ -82,10 +82,16 @@ func ok(w http.ResponseWriter, v any) {
 	_ = json.NewEncoder(w).Encode(v)
 }
 
-func items(rs []*Record) []Item {
+func (t *Tree) itemView(r *Record) Item {
+	item := r.Item()
+	item.NoTrash = t.opt.Bin == nil
+	return item
+}
+
+func (t *Tree) items(rs []*Record) []Item {
 	out := make([]Item, 0, len(rs))
 	for _, r := range rs {
-		out = append(out, r.Item())
+		out = append(out, t.itemView(r))
 	}
 	return out
 }
@@ -109,7 +115,7 @@ func (h *handler) item(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	ok(w, rec.Item())
+	ok(w, t.itemView(rec))
 }
 
 // lookup finds the item at a decrypted path, for the app's Open and Show
@@ -124,7 +130,7 @@ func (h *handler) lookup(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	ok(w, rec.Item())
+	ok(w, t.itemView(rec))
 }
 
 type page struct {
@@ -161,7 +167,7 @@ func (h *handler) children(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	ok(w, page{Items: items(rs), Next: next})
+	ok(w, page{Items: t.items(rs), Next: next})
 }
 
 func (h *handler) workingSet(w http.ResponseWriter, r *http.Request) {
@@ -174,7 +180,7 @@ func (h *handler) workingSet(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	ok(w, page{Items: items(rs), Next: next})
+	ok(w, page{Items: t.items(rs), Next: next})
 }
 
 func (h *handler) changes(w http.ResponseWriter, r *http.Request) {
@@ -190,7 +196,7 @@ func (h *handler) changes(w http.ResponseWriter, r *http.Request) {
 	if del == nil {
 		del = []string{}
 	}
-	ok(w, map[string]any{"updated": items(up), "deleted": del, "anchor": next, "moreComing": more})
+	ok(w, map[string]any{"updated": t.items(up), "deleted": del, "anchor": next, "moreComing": more})
 }
 
 func (h *handler) anchor(w http.ResponseWriter, r *http.Request) {
@@ -411,9 +417,9 @@ func (h *handler) putContent(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	out := map[string]any{"item": rec.Item()}
+	out := map[string]any{"item": t.itemView(rec)}
 	if conflict != nil {
-		out["conflict"] = conflict.Item()
+		out["conflict"] = t.itemView(conflict)
 	}
 	ok(w, out)
 }
@@ -453,7 +459,7 @@ func (h *handler) postItem(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	ok(w, rec.Item())
+	ok(w, t.itemView(rec))
 }
 
 func (h *handler) delete(w http.ResponseWriter, r *http.Request) {
@@ -485,5 +491,5 @@ func (h *handler) pin(w http.ResponseWriter, r *http.Request) {
 		h.fail(w, err)
 		return
 	}
-	ok(w, rec.Item())
+	ok(w, t.itemView(rec))
 }

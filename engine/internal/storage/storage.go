@@ -20,6 +20,7 @@ import (
 
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/gate"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/backend/drive"
@@ -47,6 +48,10 @@ const (
 
 // Backend says where the files are kept.
 type Backend struct {
+	R2        *r2.Bucket
+	R2Account string
+	R2Bucket  string
+
 	// Google Drive (normal use).
 	ClientID     string
 	ClientSecret string
@@ -125,6 +130,9 @@ func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) 
 		}
 		return newLocalPurge(f, dir), nil
 	}
+	if b.R2 != nil {
+		return b.R2.Fs(name, root), nil
+	}
 	if b.ClientID == "" || b.TokenJSON == "" {
 		return nil, errors.New("not signed in to Google")
 	}
@@ -193,6 +201,9 @@ func (b *Backend) AppData(ctx context.Context) (fs.Fs, error) {
 	if b.IsLocal() {
 		return b.newFs(ctx, baseName, ".appdata")
 	}
+	if b.R2 != nil {
+		return b.newFs(ctx, baseName, b.top()+"/.appdata")
+	}
 	return b.newFsIn(ctx, baseName, "", "appDataFolder")
 }
 
@@ -219,7 +230,7 @@ func ReadVault(ctx context.Context, base fs.Fs) (*vault.File, error) {
 
 // ErrVaultExists means vault.json is already in Drive and a new one would
 // replace it.
-var ErrVaultExists = errors.New("this Google account already has a Lockling key")
+var ErrVaultExists = errors.New("this storage location already has a Lockling key")
 
 // WriteVault writes vault.json. With create set it refuses to replace one
 // that is already there, so setting up never overwrites an existing key.

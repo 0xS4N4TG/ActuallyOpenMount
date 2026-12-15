@@ -13,6 +13,7 @@ enum Keychain {
     static let service = "Sealdrive"
 
     static let googleToken = "google-token"
+    static let cloudflareToken = "cloudflare-token"
     static func masterKey(_ vaultId: String) -> String { "master-key-\(vaultId)" }
 
     static func get(_ account: String) -> String? {

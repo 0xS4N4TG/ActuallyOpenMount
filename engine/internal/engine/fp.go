@@ -14,6 +14,7 @@ import (
 
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fp"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/storage"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 )
@@ -46,7 +47,10 @@ func (e *Engine) startFP(vf *vault.File, st *storage.Stack) error {
 	host, _ := os.Hostname()
 	host = strings.TrimSuffix(strings.TrimSuffix(host, ".local"), ".lan")
 	opt := fp.Options{HostName: host, Room: e.room}
-	if !e.cfg.isLocal() {
+	e.mu.Lock()
+	supportsTrash := e.backend != nil && e.backend.R2 == nil && !e.cfg.isLocal()
+	e.mu.Unlock()
+	if supportsTrash {
 		opt.Bin = engineBin{e}
 	}
 	t.SetOptions(opt)
@@ -156,8 +160,12 @@ func (e *Engine) fpSyncBin() {
 // Drive's own refusal still stops the upload.
 func (e *Engine) room(n int64) error {
 	e.mu.Lock()
-	a := e.account
+	a, b, stack := e.account, e.backend, e.stack
 	e.mu.Unlock()
+	if b != nil && b.R2 != nil && stack != nil &&
+		(n > r2.MaxObjectSize || stack.Cipher.EncryptedSize(n) > r2.MaxObjectSize) {
+		return r2.ErrObjectTooLarge
+	}
 	if a == nil || a.LimitBytes <= 0 {
 		return nil
 	}

@@ -2,12 +2,13 @@
 
 **[actuallyopenmount.space](https://actuallyopenmount.space)**: the actually open OpenMount.
 
-An encrypted drive in Finder, stored in your own Google Drive. Free and open source (GPL-3.0).
+An encrypted drive in Finder, stored in your own Google Drive or Cloudflare R2 bucket. Free and open source (GPL-3.0).
 
-- Files and names are encrypted on your Mac before upload. Google only stores noise.
+- Files and names are encrypted on your Mac before upload.
 - Files take no space until opened, and big files stream.
-- Share a file or folder with a link that expires.
-- Recently Deleted, older versions, quick search (⌃⌥O), a second Mac with your password.
+- Share a file or folder with an expiring link on Google Drive.
+- Open your vault on another Mac with your password. Quick search is available with ⌃⌥O.
+- Google Drive supports Recently Deleted and older versions.
 
 ## Install
 
@@ -20,6 +21,10 @@ xattr -dr com.apple.quarantine /Applications/Lockling.app
 The app isn't notarized yet, so macOS blocks the first open without this. Then turn Lockling on in
 **System Settings → General → Login Items & Extensions → File Providers**.
 
+Cloudflare R2 uses browser OAuth and a bucket picker. See
+[Cloudflare R2 setup](docs/cloudflare-setup.md) for supported operations and the
+maintainer configuration.
+
 ## Build
 
 Needs Xcode, XcodeGen (`brew install xcodegen`) and Go 1.26+.
@@ -31,12 +36,12 @@ NATIVE=1 scripts/build-app.sh                    # → build/Lockling.app
 ```
 
 - `app/`: the Mac app and its Finder extension (SwiftUI, File Provider).
-- `engine/`: Go engine (rclone crypt + Google Drive), bundled in the app.
+- `engine/`: Go engine (rclone crypt + Google Drive or Cloudflare R2), bundled in the app.
 - `site/`: the website and share-link page (Next.js on Cloudflare).
 
 ## Limits
 
-- Google sees your folder structure, not names or contents. See [docs/security.md](docs/security.md).
+- Your storage provider sees the folder structure and encrypted sizes. See [docs/security.md](docs/security.md).
 - Opened files sit unencrypted on your Mac like any cloud drive's. Use FileVault.
 
 GPL-3.0, see [LICENSE](LICENSE) and [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md).

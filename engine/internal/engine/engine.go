@@ -32,6 +32,9 @@ import (
 
 // Config is sent by the app on stdin when it starts the engine.
 type Config struct {
+	CloudflareClientID string `json:"cloudflareClientId"`
+	CloudflareScopes   string `json:"cloudflareScopes"`
+
 	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
 	SupportDir   string `json:"supportDir"` // ~/Library/Application Support/Sealdrive
@@ -57,6 +60,7 @@ type Engine struct {
 	account  *cloud.Account
 	vf       *vault.File
 	flow     *auth.Flow
+	r2SignIn *r2SignIn
 	stack    *storage.Stack
 	lastErr  string
 	// trashIDs are the IDs the last Recently Deleted listing showed;
@@ -133,7 +137,7 @@ func New(cfg Config) *Engine {
 
 // Errors the API maps to status codes.
 var (
-	ErrNotSignedIn  = errors.New("not signed in to Google")
+	ErrNotSignedIn  = errors.New("not signed in to cloud storage")
 	ErrNoVault      = errors.New("this account has no Lockling yet")
 	ErrNotConnected = errors.New("the drive isn't connected")
 	// ErrOrphanData means Drive already holds encrypted files but this build
@@ -141,7 +145,7 @@ var (
 	ErrOrphanData = errors.New("this Google account already has encrypted Lockling files, but this build can't see their key. " +
 		"Build Lockling with the same Google client as your other Mac (see docs/google-setup.md), then unlock with your password or recovery key")
 	// ErrVaultMismatch means vault.json doesn't belong to the files in Drive.
-	ErrVaultMismatch = errors.New("the key in Google Drive doesn't belong to the files in your Sealdrive folder. " +
+	ErrVaultMismatch = errors.New("the key in cloud storage doesn't belong to the files in your Sealdrive folder. " +
 		"Nothing was changed. If you have the key on another Mac or a recovery key, keep it safe")
 	// ErrUploadsPending means signing out now would lose files not yet
 	// uploaded.
@@ -155,6 +159,10 @@ func (e *Engine) newBackend(token string) *storage.Backend {
 	}
 	b.OnToken = func(t string) {
 		e.mu.Lock()
+		if e.backend != b {
+			e.mu.Unlock()
+			return
+		}
 		e.token = t
 		e.tokenGen++
 		e.mu.Unlock()
@@ -167,20 +175,19 @@ func (e *Engine) newBackend(token string) *storage.Backend {
 // StartSignIn begins Google sign-in and returns the URL to open.
 func (e *Engine) StartSignIn() (string, error) {
 	e.mu.Lock()
+	defer e.mu.Unlock()
+	if e.backend != nil || e.cfg.LocalDir != "" {
+		return "", badRequest{errors.New("sign out before connecting a different storage provider")}
+	}
 	if e.flow != nil {
 		e.flow.Cancel()
 	}
-	e.mu.Unlock()
-	if e.cfg.LocalDir != "" {
-		return "", errors.New("sign-in is not used in local test mode")
-	}
+	e.r2SignIn = nil
 	f, err := auth.Start(e.cfg.ClientID, e.cfg.ClientSecret, 10*time.Minute)
 	if err != nil {
 		return "", err
 	}
-	e.mu.Lock()
 	e.flow = f
-	e.mu.Unlock()
 	return f.URL, nil
 }
 
@@ -188,6 +195,9 @@ func (e *Engine) StartSignIn() (string, error) {
 func (e *Engine) WaitSignIn(ctx context.Context) (string, *cloud.Account, error) {
 	e.mu.Lock()
 	f := e.flow
+	if e.r2SignIn != nil {
+		f = nil
+	}
 	e.mu.Unlock()
 	if f == nil {
 		return "", nil, errors.New("sign-in wasn't started")
@@ -204,6 +214,7 @@ func (e *Engine) WaitSignIn(ctx context.Context) (string, *cloud.Account, error)
 func (e *Engine) CancelSignIn() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	e.r2SignIn = nil
 	if e.flow != nil {
 		e.flow.Cancel()
 		e.flow = nil
@@ -228,6 +239,9 @@ func (e *Engine) OpenSession(ctx context.Context, token string) (*cloud.Account,
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
+	if e.backend != nil && e.backend.R2 != nil {
+		return nil, badRequest{errors.New("sign out before changing storage providers")}
+	}
 	e.token, e.ops, e.account, e.vf = token, ops, acct, nil
 	e.backend = e.newBackend(token)
 	return acct, nil
@@ -262,8 +276,12 @@ func (e *Engine) SignOut() error {
 		}
 	}
 	e.mu.Lock()
+	b := e.backend
 	e.token, e.ops, e.account, e.backend, e.vf = "", nil, nil, nil, nil
 	e.mu.Unlock()
+	if b != nil && b.R2 != nil {
+		b.R2.Close()
+	}
 	return err
 }
 
@@ -420,6 +438,13 @@ type Keys struct {
 }
 
 // CreateVault sets up a new Sealdrive for this account.
+func orphanDataError(b *storage.Backend) error {
+	if b.R2 != nil {
+		return errors.New("this R2 bucket has Lockling files but its key could not be found")
+	}
+	return ErrOrphanData
+}
+
 func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error) {
 	_, _, acct, err := e.session()
 	if err != nil {
@@ -443,14 +468,14 @@ func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error
 		return nil, err
 	}
 	if has, err := storage.HasData(ctx, top); err != nil {
-		return nil, fmt.Errorf("couldn't check Google Drive for existing files: %w", err)
+		return nil, fmt.Errorf("couldn't check cloud storage for existing files: %w", err)
 	} else if has {
-		return nil, ErrOrphanData
+		return nil, orphanDataError(b)
 	}
 	if m, err := storage.ReadMarker(ctx, top); err != nil {
 		return nil, err
 	} else if m != nil {
-		return nil, ErrOrphanData
+		return nil, orphanDataError(b)
 	}
 	if err := e.checkPassword(password); err != nil {
 		return nil, err
@@ -464,7 +489,7 @@ func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error
 		if errors.Is(err, storage.ErrVaultExists) {
 			return nil, errors.New("this account already has a Lockling; unlock it instead")
 		}
-		return nil, fmt.Errorf("couldn't save the key to Google Drive: %w", err)
+		return nil, fmt.Errorf("couldn't save the key to cloud storage: %w", err)
 	}
 	if err := storage.WriteMarker(ctx, top, vf.VaultID); err != nil {
 		e.setErr(fmt.Errorf("couldn't save %s: %w", storage.MarkerName, err))
@@ -841,7 +866,7 @@ func (e *Engine) eject(wait time.Duration) (int, error) {
 	e.mu.Unlock()
 	if man != nil {
 		if merr := man.Close(time.Minute); merr != nil && err == nil {
-			err = fmt.Errorf("couldn't save the file list to Google Drive: %w", merr)
+			err = fmt.Errorf("couldn't save the file list to cloud storage: %w", merr)
 		}
 	}
 	return left, err
