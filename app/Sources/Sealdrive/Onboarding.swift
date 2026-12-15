@@ -62,7 +62,7 @@ struct OnboardingView: View {
                 AppLogo(size: 72)
                 Text("Finish signing in in your browser").font(.system(size: 18, weight: .semibold))
                 Text(model.usesCloudflare
-                     ? "Authorize Lockling in Cloudflare. You’ll choose an R2 bucket when you return."
+                     ? "Turn on Account API Tokens Write on the Cloudflare consent screen. Lockling uses it to create a temporary credential for the R2 bucket you choose."
                      : "Google asks you to let Lockling use its own folder in your Drive. Lockling can't see your other files.")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

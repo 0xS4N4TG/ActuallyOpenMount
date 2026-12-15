@@ -53,8 +53,9 @@ type Session struct {
 }
 
 type Client struct {
-	base string
-	http *http.Client
+	base          string
+	oauthClientID string
+	http          *http.Client
 }
 
 func NewClient(config *oauth2.Config, token *oauth2.Token, onRefresh func(oauth2.Token)) *Client {
@@ -64,7 +65,7 @@ func NewClient(config *oauth2.Config, token *oauth2.Token, onRefresh func(oauth2
 	})
 	initial := *token
 	source := savedSource{config.TokenSource(ctx, &initial), &initial, onRefresh}
-	return &Client{base: apiURL, http: &http.Client{
+	return &Client{base: apiURL, oauthClientID: config.ClientID, http: &http.Client{
 		Transport:     &oauth2.Transport{Source: oauth2.ReuseTokenSource(&initial, &source)},
 		CheckRedirect: refuseRedirect,
 		Timeout:       30 * time.Second,
@@ -110,6 +111,8 @@ type response[T any] struct {
 	Info    struct {
 		Cursor     string `json:"cursor"`
 		TotalPages int    `json:"total_pages"`
+		PerPage    int    `json:"per_page"`
+		TotalCount int    `json:"total_count"`
 	} `json:"result_info"`
 }
 

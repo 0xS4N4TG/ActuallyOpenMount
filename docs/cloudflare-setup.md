@@ -1,8 +1,9 @@
 # Cloudflare R2 setup
 
 Lockling can store a vault in a private Cloudflare R2 bucket. In Lockling,
-choose **Connect Cloudflare R2**, authorize the app in your browser, then
-select the account and bucket. Use the same account and bucket on your other
+choose **Connect Cloudflare R2**. On the consent screen, enable
+**Account API Tokens Write** before authorizing Lockling. When you return
+to the app, select the account and bucket. Use the same account and bucket on your other
 Macs to reopen the vault with your Lockling password or recovery key.
 
 Enable R2 and create a private bucket in your Cloudflare account’s default
@@ -46,7 +47,10 @@ S3 key.
    `scripts/build-app.sh` to embed this configuration. The app keeps the
    OAuth tokens in the macOS login Keychain. The engine uses them to mint
    an eight-hour credential restricted to objects in the chosen bucket.
-   That S3 credential stays in engine memory and is renewed as needed.
+   That S3 credential stays in engine memory. Lockling waits for it to work
+   before using the drive, renews it as needed, and attempts to revoke its
+   credentials on sign-out or normal app exit. When permitted to list tokens,
+   it also removes expired tokens issued by the same OAuth client for that bucket.
 4. For distribution outside the Cloudflare account that owns the OAuth
    client, verify the publisher domain and promote the client to public
    visibility before shipping the build.

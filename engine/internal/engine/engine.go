@@ -276,8 +276,12 @@ func (e *Engine) SignOut() error {
 		}
 	}
 	e.mu.Lock()
+	b := e.backend
 	e.token, e.ops, e.account, e.backend, e.vf = "", nil, nil, nil, nil
 	e.mu.Unlock()
+	if b != nil && b.R2 != nil {
+		b.R2.Close()
+	}
 	return err
 }
 

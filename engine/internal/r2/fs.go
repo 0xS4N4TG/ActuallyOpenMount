@@ -7,6 +7,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"path"
 	"strings"
 	"time"
@@ -15,31 +16,77 @@ import (
 	"github.com/aws/aws-sdk-go-v2/feature/s3/manager"
 	"github.com/aws/aws-sdk-go-v2/service/s3"
 	"github.com/aws/smithy-go"
+	smithyhttp "github.com/aws/smithy-go/transport/http"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/hash"
+	rcloneobject "github.com/rclone/rclone/fs/object"
 )
 
 // Directory markers let Finder keep empty folders in an object store.
 const directoryMarker = ".lockling-dir"
 
 type Bucket struct {
-	client *s3.Client
-	name   string
+	client      *s3.Client
+	name        string
+	credentials *bucketCredentials
 }
 
 func (c *Client) OpenBucket(ctx context.Context, account, bucket string) (*Bucket, error) {
 	if !accountID.MatchString(account) || !bucketName.MatchString(bucket) {
 		return nil, errors.New("invalid Cloudflare account or bucket")
 	}
+	endpoint := "https://" + account + ".r2.cloudflarestorage.com"
 	provider := &bucketCredentials{client: c, account: account, bucket: bucket}
-	b := newBucket(bucket, "https://"+account+".r2.cloudflarestorage.com", provider)
+	provider.ready = func(ctx context.Context, creds aws.Credentials) error {
+		probe := newBucket(bucket, endpoint, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+			return creds, nil
+		}))
+		return waitForCredential(ctx, func(ctx context.Context) error { return probe.checkAccess(ctx) })
+	}
+	b := newBucket(bucket, endpoint, provider)
+	b.credentials = provider
+	if _, err := b.client.Options().Credentials.Retrieve(ctx); err != nil {
+		b.Close()
+		return nil, err
+	}
+	provider.pruneExpired(ctx)
+	return b, nil
+}
+
+func (b *Bucket) checkAccess(ctx context.Context) error {
 	_, err := b.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 		Bucket: &b.name, MaxKeys: aws.Int32(1),
 	})
-	if err != nil {
-		return nil, err
+	return err
+}
+
+func waitForCredential(ctx context.Context, check func(context.Context) error) error {
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	for delay := 250 * time.Millisecond; ; delay = min(delay*2, 4*time.Second) {
+		err := check(ctx)
+		if err == nil {
+			return nil
+		}
+		var failure *smithyhttp.ResponseError
+		if !errors.As(err, &failure) ||
+			(failure.HTTPStatusCode() != http.StatusUnauthorized && failure.HTTPStatusCode() != http.StatusForbidden) {
+			return err
+		}
+		timer := time.NewTimer(delay)
+		select {
+		case <-timer.C:
+		case <-ctx.Done():
+			timer.Stop()
+			return fmt.Errorf("Cloudflare did not activate the R2 credential: %w", err)
+		}
 	}
-	return b, nil
+}
+
+func (b *Bucket) Close() {
+	if b.credentials != nil {
+		b.credentials.close()
+	}
 }
 
 func newBucket(bucket, endpoint string, provider aws.CredentialsProvider) *Bucket {
@@ -145,6 +192,37 @@ func (f *filesystem) Put(ctx context.Context, in io.Reader, src fs.ObjectInfo, o
 		return nil, err
 	}
 	return o, nil
+}
+
+// Copy keeps the encrypted bytes intact so a VFS rename preserves the vault nonce.
+func (f *filesystem) Copy(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
+	o, ok := src.(*object)
+	if !ok || o.f.bucket != f.bucket {
+		return nil, fs.ErrorCantCopy
+	}
+	if o.Size() > 5<<30 {
+		reader, err := o.Open(ctx)
+		if err != nil {
+			return nil, err
+		}
+		defer reader.Close()
+		info := rcloneobject.NewStaticObjectInfo(remote, o.ModTime(ctx), o.Size(), true, nil, f)
+		return f.Put(ctx, reader, info)
+	}
+	source := (&url.URL{Path: f.bucket.name + "/" + o.f.key(o.remote)}).EscapedPath()
+	input := &s3.CopyObjectInput{Bucket: &f.bucket.name, Key: aws.String(f.key(remote)), CopySource: &source}
+	if o.etag != "" {
+		input.CopySourceIfMatch = &o.etag
+	}
+	out, err := f.bucket.client.CopyObject(ctx, input)
+	if err != nil {
+		return nil, err
+	}
+	if out.CopyObjectResult == nil {
+		return nil, errors.New("Cloudflare did not confirm the copy")
+	}
+	return &object{f: f, remote: remote, size: o.Size(), etag: aws.ToString(out.CopyObjectResult.ETag),
+		modified: aws.ToTime(out.CopyObjectResult.LastModified)}, nil
 }
 
 func (f *filesystem) Mkdir(ctx context.Context, dir string) error {

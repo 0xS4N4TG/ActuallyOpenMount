@@ -114,10 +114,12 @@ func (e *Engine) selectR2Bucket(ctx context.Context, account r2.Account, bucket 
 		return "", nil, fmt.Errorf("couldn't open the R2 bucket: %w", err)
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.r2SignIn != signIn || e.backend != nil {
+		e.mu.Unlock()
+		store.Close()
 		return "", nil, errors.New("Cloudflare sign-in is no longer active")
 	}
+	defer e.mu.Unlock()
 	signIn.session.Account = account
 	signIn.session.Bucket = bucket
 	b.R2 = store
@@ -152,10 +154,12 @@ func (e *Engine) openR2Session(ctx context.Context, raw string) (*cloud.Account,
 		return nil, fmt.Errorf("couldn't open the R2 bucket: %w", err)
 	}
 	e.mu.Lock()
-	defer e.mu.Unlock()
 	if e.backend != nil {
+		e.mu.Unlock()
+		store.Close()
 		return nil, badRequest{errors.New("sign out before connecting a different storage provider")}
 	}
+	defer e.mu.Unlock()
 	b.R2 = store
 	return e.installR2Session(b, &session), nil
 }
@@ -180,4 +184,14 @@ type r2AccountOps struct {
 
 func (o r2AccountOps) Account(context.Context) (*cloud.Account, error) {
 	return o.account, nil
+}
+
+// CloseCloudCredentials releases credentials after the drive has been ejected.
+func (e *Engine) CloseCloudCredentials() {
+	e.mu.Lock()
+	b := e.backend
+	e.mu.Unlock()
+	if b != nil && b.R2 != nil {
+		b.R2.Close()
+	}
 }
