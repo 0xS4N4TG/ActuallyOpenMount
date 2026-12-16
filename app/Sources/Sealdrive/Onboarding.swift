@@ -16,7 +16,7 @@ struct OnboardingView: View {
             Spacer(minLength: 20)
             if let a = model.account, showsAccount {
                 HStack(spacing: 6) {
-                    Text("Signed in as \(a.bucket == nil ? a.email : a.name)").foregroundStyle(.secondary)
+                    Text("Signed in as \(a.bucket == nil ? (a.email.isEmpty ? a.name : a.email) : a.name)").foregroundStyle(.secondary)
                     Button("Use another account") { Task { await model.signOut() } }
                         .buttonStyle(TextLinkStyle())
                 }
@@ -26,6 +26,17 @@ struct OnboardingView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Surface.window.ignoresSafeArea())
+    }
+
+    private var signingInHint: String {
+        switch model.storageProvider {
+        case .cloudflare:
+            return "Turn on Account API Tokens Write on the Cloudflare consent screen. Lockling uses it to create a temporary credential for the R2 bucket you choose."
+        case .dropbox:
+            return "Dropbox asks you to let Lockling use its own folder in your Dropbox (Apps/Lockling). Lockling can't see your other files."
+        default:
+            return "Google asks you to let Lockling use its own folder in your Drive. Lockling can't see your other files."
+        }
     }
 
     private var showsAccount: Bool {
@@ -51,7 +62,7 @@ struct OnboardingView: View {
                 Text(message).multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 Button("Try Again") { Task { await model.resume() } }.glassButton(prominent: true)
-                if model.usesCloudflare {
+                if model.storageProvider != .google {
                     Button("Sign Out") { Task { await model.signOut() } }
                 }
             }
@@ -61,9 +72,7 @@ struct OnboardingView: View {
             VStack(spacing: 14) {
                 AppLogo(size: 72)
                 Text("Finish signing in in your browser").font(.system(size: 18, weight: .semibold))
-                Text(model.usesCloudflare
-                     ? "Turn on Account API Tokens Write on the Cloudflare consent screen. Lockling uses it to create a temporary credential for the R2 bucket you choose."
-                     : "Google asks you to let Lockling use its own folder in your Drive. Lockling can't see your other files.")
+                Text(signingInHint)
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 ProgressView().padding(.top, 4)
@@ -71,6 +80,8 @@ struct OnboardingView: View {
             }
         case .pickCloudflareBucket(let accounts):
             CloudflareBucketStep(accounts: accounts)
+        case .connectBackblaze:
+            BackblazeStep()
         case .createPassword:
             CreatePasswordStep()
         case .showRecoveryKey(let key):
@@ -138,6 +149,90 @@ struct FinderStatusLine: View {
         }
         .font(.system(size: 12))
         .foregroundStyle(.secondary)
+    }
+}
+
+/// Backblaze B2 has no sign-in page. The person makes an application key in
+/// Backblaze, pastes both halves here, and picks the bucket. The key goes to
+/// the engine, which checks it with Backblaze and keeps it in the Keychain.
+private struct BackblazeStep: View {
+    @EnvironmentObject var model: AppModel
+    @State private var keyID = ""
+    @State private var key = ""
+    @State private var bucket = ""
+    /// Set once the key has been checked.
+    @State private var check: BackblazeCheck?
+    @State private var checkedKeyID = ""
+    @State private var checkedKey = ""
+
+    private var keyChanged: Bool { check != nil && (keyID != checkedKeyID || key != checkedKey) }
+    private var canCheck: Bool { !keyID.trimmingCharacters(in: .whitespaces).isEmpty && !key.trimmingCharacters(in: .whitespaces).isEmpty }
+
+    var body: some View {
+        VStack(spacing: 14) {
+            AppLogo(size: 72)
+            Text("Connect Backblaze B2").font(.system(size: 18, weight: .semibold))
+            Text("In Backblaze, make an Application Key for one private bucket with Read and Write access, then paste it here. Lockling keeps the key in your Mac's keychain.")
+                .font(.system(size: 12.5)).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+            Button("How to make a key") {
+                if let url = URL(string: "https://www.backblaze.com/docs/cloud-storage-create-and-manage-app-keys") { NSWorkspace.shared.open(url) }
+            }
+            .buttonStyle(TextLinkStyle())
+            VStack(spacing: 8) {
+                TextField("Key ID", text: $keyID).cleanField().autocorrectionDisabled()
+                SecureField("Application Key", text: $key).cleanField()
+                if let check, !keyChanged {
+                    if check.buckets.count > 1 || (check.buckets.count == 1 && !check.restricted) {
+                        Picker("Bucket", selection: $bucket) {
+                            if check.buckets.count > 1 { Text("Choose a bucket").tag("") }
+                            ForEach(check.buckets, id: \.self) { Text($0).tag($0) }
+                        }
+                    } else if check.buckets.isEmpty {
+                        TextField("Bucket name", text: $bucket).cleanField().autocorrectionDisabled()
+                    } else {
+                        HStack {
+                            Text("Bucket").foregroundStyle(.secondary)
+                            Spacer()
+                            Text(check.buckets[0])
+                        }
+                        .font(.system(size: 13))
+                    }
+                    if !check.restricted {
+                        Text("This key can reach every bucket in your account. A key limited to one bucket is safer.")
+                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+            }
+            .disabled(model.working)
+            ErrorLine(text: model.message)
+            if let check, !keyChanged {
+                Button("Connect Bucket") {
+                    Task { await model.connectBackblaze(keyID: keyID, key: key, bucket: bucket) }
+                }
+                .glassButton(prominent: true)
+                .disabled(model.working || bucket.trimmingCharacters(in: .whitespaces).isEmpty)
+                .onAppear { if check.buckets.count == 1 { bucket = check.buckets[0] } }
+            } else {
+                Button("Check Key") {
+                    Task {
+                        let id = keyID, k = key
+                        if let result = await model.checkBackblazeKey(keyID: id, key: k) {
+                            checkedKeyID = id
+                            checkedKey = k
+                            bucket = result.buckets.count == 1 ? result.buckets[0] : ""
+                            check = result
+                            if result.buckets.isEmpty { model.message = nil }
+                        }
+                    }
+                }
+                .glassButton(prominent: true)
+                .disabled(model.working || !canCheck)
+            }
+            if model.working { ProgressView().controlSize(.small) }
+            Button("Cancel") { model.cancelBackblaze() }.disabled(model.working)
+        }
     }
 }
 
@@ -226,6 +321,24 @@ private struct WelcomeStep: View {
                 .frame(maxWidth: 260)
             }
             .glassButton(prominent: true).controlSize(.large)
+            // Only builds with a Dropbox app key (config/dropbox.env) offer Dropbox.
+            if !AppConfig.dropboxAppKey.isEmpty {
+                Button {
+                    model.signIn(.dropbox)
+                } label: {
+                    Label("Connect Dropbox", systemImage: "shippingbox")
+                        .frame(maxWidth: 260)
+                }
+                .glassButton().controlSize(.large)
+            }
+            // Backblaze B2 needs no build setup: the person pastes their own key.
+            Button {
+                model.startBackblaze()
+            } label: {
+                Label("Connect Backblaze B2", systemImage: "flame")
+                    .frame(maxWidth: 260)
+            }
+            .glassButton().controlSize(.large)
             // Only builds with a Cloudflare OAuth client (config/cloudflare.env) offer R2.
             if !AppConfig.cloudflareClientID.isEmpty && !AppConfig.cloudflareScopes.isEmpty {
                 Button {

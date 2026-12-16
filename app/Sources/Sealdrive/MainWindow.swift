@@ -84,7 +84,7 @@ struct Sidebar: View {
     }
 
     private func move(_ d: Int) {
-        let order = Self.order.filter { !model.usesCloudflare || $0 != .deleted }
+        let order = Self.order.filter { model.capabilities.recentlyDeleted || $0 != .deleted }
         guard let i = order.firstIndex(of: model.tab) else { return }
         let j = min(max(0, i + d), order.count - 1)
         if j != i { choose(order[j]) }
@@ -102,7 +102,7 @@ struct Sidebar: View {
                 row(.drive, "Overview", "gauge.with.dots.needle.33percent")
                 row(.files, "Files", "externaldrive", badge: model.itemCount)
                 row(.offline, "Kept on This Mac", "arrow.down.circle")
-                if !model.usesCloudflare { row(.deleted, "Recently Deleted", "trash") }
+                if model.capabilities.recentlyDeleted { row(.deleted, "Recently Deleted", "trash") }
                 Spacer().frame(height: 14)
                 row(.settings, "Settings", "gearshape")
             }

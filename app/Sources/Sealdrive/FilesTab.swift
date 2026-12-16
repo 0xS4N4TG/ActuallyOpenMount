@@ -170,7 +170,7 @@ struct FilesTab: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(model.usesCloudflare ? "These items will be permanently deleted from Cloudflare R2." : confirmDelete.count == 1
+            Text(!model.capabilities.recentlyDeleted ? "\(confirmDelete.count == 1 ? "This item" : "These items") will be permanently deleted from \(model.storageProvider.name). Lockling can't bring \(confirmDelete.count == 1 ? "it" : "them") back." : confirmDelete.count == 1
                  ? "It moves to Recently Deleted, where you can restore it for 30 days."
                  : "They move to Recently Deleted, where you can restore them for 30 days.")
         }
@@ -452,7 +452,7 @@ struct FilesTab: View {
             Button(allKept ? "Stop Keeping on This Mac" : "Keep on This Mac") {
                 Task { await setOffline(targets, !allKept) }
             }
-            if let one, !one.isDir, !model.usesCloudflare {
+            if let one, !one.isDir, model.capabilities.versions {
                 Button("Versions…") { versionsFor = one }
             }
             Divider()
@@ -589,7 +589,7 @@ struct FilesTab: View {
                 guard !targets.isEmpty else { return false }
                 reveal(targets); return true
             case "i":
-                guard !model.usesCloudflare, targets.count == 1, !targets[0].isDir else { return false }
+                guard model.capabilities.versions, targets.count == 1, !targets[0].isDir else { return false }
                 versionsFor = targets[0]; return true
             case "a":
                 guard !editing else { return false }

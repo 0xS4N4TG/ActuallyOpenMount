@@ -27,19 +27,26 @@ struct SettingsTab: View {
 
                 // Account card
                 settingsCard(title: "Account") {
-                    if model.usesCloudflare {
+                    switch model.storageProvider {
+                    case .cloudflare:
                         settingsRow("Cloudflare R2 bucket", value: model.account?.bucket ?? "—")
-                    } else {
+                    case .backblaze:
+                        settingsRow("Backblaze B2 bucket", value: model.account?.bucket ?? "—")
+                    case .dropbox:
+                        settingsRow("Dropbox account", value: model.account?.email ?? "—")
+                    case .google:
                         settingsRow("Google account", value: model.account?.email ?? "—")
                     }
-                    if let a = model.account, !a.name.isEmpty {
+                    // For Backblaze the name is the bucket again.
+                    if let a = model.account, !a.name.isEmpty, model.storageProvider != .backblaze {
                         Hairline()
                         settingsRow("Name", value: a.name)
                     }
-                    if let a = model.account, !model.usesCloudflare {
+                    // Cloudflare and Backblaze have no account-wide usage figure.
+                    if let a = model.account, model.storageProvider == .google || model.storageProvider == .dropbox {
                         Hairline()
                         settingsRow(
-                            "Google Drive used",
+                            "\(model.storageProvider.name) used",
                             value: a.limitBytes > 0 ? "\(Fmt.bytes(a.usageBytes)) of \(Fmt.bytes(a.limitBytes))" : Fmt.bytes(a.usageBytes)
                         )
                     }
