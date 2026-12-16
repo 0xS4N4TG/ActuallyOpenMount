@@ -10,7 +10,7 @@ This page explains the design and, just as important, its limits.
 | **Password** | Chosen by you, at least 12 characters, and scored with [zxcvbn](https://github.com/trustelem/zxcvbn): it must need an estimated 10¹⁰ guesses or more (zxcvbn score 4). Your Google name and email, and words like "sealdrive", "google" and "drive", count as known to an attacker. | Only in your head. |
 | **Recovery key** | 20 random bytes shown as 32 characters in 8 groups of 4 (Crockford base32: no I, L, O or U; `O`→`0`, `I`/`L`→`1` accepted). | Wherever you saved it. Shown once. |
 
-`vault.json` sits in Google Drive's hidden app folder or in `Sealdrive/.appdata/` in the selected R2 bucket. It holds:
+`vault.json` sits in Google Drive's hidden app folder, or in `Sealdrive/.appdata/` in the selected R2 or B2 bucket or in the Lockling Dropbox app folder. It holds:
 
 - the master key locked with your **password**: Argon2id (random 16-byte
   salt, 4 lanes), then AES-256-GCM. The cost is measured on the Mac where you
@@ -23,7 +23,8 @@ This page explains the design and, just as important, its limits.
   read from Drive are capped (at most 10 passes, 2 GiB, 16 lanes) so a
   damaged or crafted file can't hang the app;
 - the master key locked with your **recovery key**: HKDF-SHA256 (salted with
-  your Google account's Drive ID or the R2 account and bucket identity) then AES-256-GCM;
+  your Google account's Drive ID, the R2 account and bucket, the B2 account and bucket, or
+  the Dropbox account ID) then AES-256-GCM;
 - a 16-byte key check, so a wrong key is caught before the drive connects.
 
 Next to the encrypted data, `Sealdrive/sealdrive.json` holds the vault ID and
@@ -31,9 +32,11 @@ nothing secret. If `vault.json` goes missing or is replaced, the app notices
 that it doesn't match the files and stops, instead of making a new key over
 existing files.
 
-**Changing your password or recovery key** replaces `vault.json`. On Google Drive, Lockling
-also deletes the earlier versions of that object, so the old password
-and old recovery key stop working. The master key itself stays the same: if
+**Changing your password or recovery key** replaces `vault.json`. On Google Drive and
+Backblaze B2, Lockling also deletes the earlier versions of that object, so the old password
+and old recovery key stop working. Dropbox and R2 give Lockling no way to delete an old version,
+so the old copy can stay in the provider's own version history for a while (Dropbox keeps
+history for 30 days or more) and the old password still opens it. The master key itself stays the same: if
 you think the master key itself leaked, changing the password doesn't help.
 That needs a full re-encrypt, which isn't built yet.
 

@@ -8,3 +8,4 @@ config/cloudflare.env
 app/Generated/
 app/Sealdrive.xcodeproj/
 .wrangler/
+config/dropbox.env
