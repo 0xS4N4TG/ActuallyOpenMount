@@ -39,6 +39,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
             return
         }
         NeutralTextSelection.install()
+        _ = Updates.shared // starts the daily update check
         ShareLinks.shared.startObserving(model: model)
         ShareLinks.shared.onEvent = { [weak self] kind in self?.showShareHUD(kind) }
         shareHUD.onClick = { [weak self] in
@@ -240,6 +241,8 @@ final class AppDelegate: NSObject, NSApplicationDelegate {
         main.addItem(appItem)
         let appMenu = NSMenu()
         appMenu.addItem(withTitle: "About Lockling", action: #selector(NSApplication.orderFrontStandardAboutPanel(_:)), keyEquivalent: "")
+        let updates = appMenu.addItem(withTitle: "Check for Updates…", action: #selector(Updates.checkForUpdates(_:)), keyEquivalent: "")
+        updates.target = Updates.shared
         appMenu.addItem(.separator())
         appMenu.addItem(withTitle: "Quit Lockling", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q")
         appItem.submenu = appMenu

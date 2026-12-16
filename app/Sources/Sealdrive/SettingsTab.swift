@@ -7,6 +7,7 @@ struct SettingsTab: View {
     @State private var newRecoveryKey: String?
     @State private var confirmNewKey = false
     @State private var copiedDiagnostics = false
+    @ObservedObject private var updates = Updates.shared
     @State private var confirmSignOut = false
     @State private var error: String?
     @State private var confirmClear = false
@@ -156,7 +157,17 @@ struct SettingsTab: View {
                     title: "About",
                     footer: "Lockling encrypts your files on this Mac with rclone's crypt format and stores them in \(model.storageProvider.name)."
                 ) {
-                    settingsRow("Version", value: AppConfig.version)
+                    HStack {
+                        Text("Version").font(.system(size: 13, weight: .medium)).foregroundStyle(.primary)
+                        Text(AppConfig.version).font(.system(size: 13)).foregroundStyle(.secondary)
+                        Spacer()
+                        if updates.isAvailable {
+                            GlassPillButton(title: "Check for Updates…", icon: "arrow.triangle.2.circlepath") {
+                                updates.checkForUpdates(nil)
+                            }
+                            .disabled(!updates.canCheck)
+                        }
+                    }
                     Hairline()
                     settingsRow("Licence", value: "GPL-3.0, free and open source")
                 }

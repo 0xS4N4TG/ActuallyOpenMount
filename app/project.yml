@@ -11,6 +11,11 @@ options:
   deploymentTarget:
     macOS: "13.0"
   createIntermediateGroups: true
+packages:
+  # The standard macOS updater. Pinned: bump on purpose, after reading its release notes.
+  Sparkle:
+    url: https://github.com/sparkle-project/Sparkle
+    exactVersion: 2.10.1
 settings:
   base:
     CODE_SIGN_IDENTITY: "-"
@@ -19,7 +24,7 @@ settings:
     ENABLE_HARDENED_RUNTIME: NO
     SWIFT_VERSION: "5.0"
     MACOSX_DEPLOYMENT_TARGET: "13.0"
-    MARKETING_VERSION: "0.1.3"
+    MARKETING_VERSION: "0.1.4"
     CURRENT_PROJECT_VERSION: "1"
     DEAD_CODE_STRIPPING: YES
 targets:
@@ -47,6 +52,7 @@ targets:
     dependencies:
       - target: SealdriveFileProvider
         embed: true
+      - package: Sparkle
       - sdk: Carbon.framework
       - sdk: ServiceManagement.framework
       - sdk: FileProvider.framework

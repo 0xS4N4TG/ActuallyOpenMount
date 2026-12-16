@@ -39,5 +39,13 @@
 	<string>@CLOUDFLARE_CLIENT_ID@</string>
 	<key>SealdriveCloudflareScopes</key>
 	<string>@CLOUDFLARE_SCOPES@</string>
+	<key>SUFeedURL</key>
+	<string>@SPARKLE_FEED@</string>
+	<key>SUPublicEDKey</key>
+	<string>@SPARKLE_KEY@</string>
+	<key>SUEnableAutomaticChecks</key>
+	<true/>
+	<key>SUScheduledCheckInterval</key>
+	<integer>86400</integer>
 </dict>
 </plist>

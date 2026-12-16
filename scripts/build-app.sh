@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.3}"
+VERSION="${VERSION:-0.1.4}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 OUT="$ROOT/build"
 PROJECT_ONLY=0
@@ -69,6 +69,23 @@ if [[ ! "$CLOUDFLARE_APP_ID" =~ ^[A-Za-z0-9._-]*$ || ! "$CLOUDFLARE_APP_SCOPES" 
   exit 1
 fi
 
+# Sparkle updates. The public half of the update signing key is committed
+# (config/sparkle-public-key); the private half stays in the maintainer's
+# login Keychain. Without the key file the build has no updater.
+SPARKLE_FEED="https://actuallyopenmount.space/appcast.xml"
+SPARKLE_KEY=""
+if [[ -f "$ROOT/config/sparkle-public-key" ]]; then
+  SPARKLE_KEY="$(tr -d '[:space:]' < "$ROOT/config/sparkle-public-key")"
+fi
+if [[ ! "$SPARKLE_KEY" =~ ^[A-Za-z0-9+/=]*$ ]]; then
+  echo "error: config/sparkle-public-key has unexpected characters." >&2
+  exit 1
+fi
+if [[ -z "$SPARKLE_KEY" ]]; then
+  echo "warning: no config/sparkle-public-key, so this build has no updater." >&2
+  SPARKLE_FEED=""
+fi
+
 echo "==> Making the Xcode project"
 GEN="$ROOT/app/Generated"
 mkdir -p "$GEN"
@@ -78,6 +95,8 @@ sed -e "s|@VERSION@|$VERSION|g" \
     -e "s|@CLIENT_SECRET@|$CLIENT_SECRET|g" \
     -e "s|@CLOUDFLARE_CLIENT_ID@|$CLOUDFLARE_APP_ID|g" \
     -e "s|@CLOUDFLARE_SCOPES@|$CLOUDFLARE_APP_SCOPES|g" \
+    -e "s|@SPARKLE_FEED@|$SPARKLE_FEED|g" \
+    -e "s|@SPARKLE_KEY@|$SPARKLE_KEY|g" \
     "$ROOT/app/Info.plist.in" > "$GEN/Info.plist"
 plutil -lint "$GEN/Info.plist" >/dev/null
 (cd "$ROOT/app" && xcodegen generate --quiet)
@@ -142,6 +161,16 @@ echo "==> Signing (ad-hoc, not notarized)"
 # engine, then the app itself (adding the engine and icon changed it).
 codesign --force --sign "$SIGN_IDENTITY" --entitlements "$GEN/SealdriveFileProvider.entitlements" "$APPEX"
 codesign --force --sign "$SIGN_IDENTITY" "$APP/Contents/MacOS/sealdrive-engine"
+# Sparkle's helpers, innermost first (Sparkle's guide for custom signing).
+SPK="$APP/Contents/Frameworks/Sparkle.framework"
+if [[ -d "$SPK" ]]; then
+  for x in "$SPK"/Versions/B/XPCServices/*.xpc; do
+    codesign --force --sign "$SIGN_IDENTITY" --preserve-metadata=entitlements "$x"
+  done
+  codesign --force --sign "$SIGN_IDENTITY" "$SPK/Versions/B/Autoupdate"
+  codesign --force --sign "$SIGN_IDENTITY" "$SPK/Versions/B/Updater.app"
+  codesign --force --sign "$SIGN_IDENTITY" "$SPK"
+fi
 codesign --force --sign "$SIGN_IDENTITY" --entitlements "$GEN/Sealdrive.entitlements" "$APP"
 codesign --verify --deep --strict "$APP"
 
