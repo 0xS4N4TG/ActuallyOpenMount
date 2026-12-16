@@ -22,8 +22,10 @@ import (
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
+	"github.com/rclone/rclone/backend/b2"
 	"github.com/rclone/rclone/backend/crypt"
 	"github.com/rclone/rclone/backend/drive"
+	"github.com/rclone/rclone/backend/dropbox"
 	"github.com/rclone/rclone/backend/local"
 	"github.com/rclone/rclone/fs"
 	"github.com/rclone/rclone/fs/cache"
@@ -51,6 +53,17 @@ type Backend struct {
 	R2        *r2.Bucket
 	R2Account string
 	R2Bucket  string
+
+	// Backblaze B2: an application key and the bucket to use.
+	B2KeyID  string
+	B2Key    string
+	B2Bucket string
+	// B2Endpoint is only set by tests.
+	B2Endpoint string
+
+	// Dropbox: the public app key. The sign-in token is in TokenJSON and
+	// refreshed tokens go to OnToken, as with Google.
+	DropboxAppKey string
 
 	// Google Drive (normal use).
 	ClientID     string
@@ -133,6 +146,12 @@ func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) 
 	if b.R2 != nil {
 		return b.R2.Fs(name, root), nil
 	}
+	if b.B2Bucket != "" {
+		return b.newB2Fs(ctx, name, root)
+	}
+	if b.DropboxAppKey != "" {
+		return b.newDropboxFs(ctx, name, root)
+	}
 	if b.ClientID == "" || b.TokenJSON == "" {
 		return nil, errors.New("not signed in to Google")
 	}
@@ -163,6 +182,111 @@ func (b *Backend) newFsIn(ctx context.Context, name, root, rootFolderID string) 
 		return nil, err
 	}
 	return drive.NewFs(ctx, name, root, m)
+}
+
+func (b *Backend) b2Values() configmap.Simple {
+	values := configmap.Simple{
+		"account": b.B2KeyID,
+		"key":     b.B2Key,
+		// B2 normally keeps a hidden copy of every deleted file. Lockling
+		// deletes the file for real. TidyB2 clears older versions of files
+		// that were replaced.
+		"hard_delete": "true",
+		// Smaller parts than rclone's 96M default, so a few uploads at
+		// once stay well under a gigabyte of memory.
+		"chunk_size":    "32M",
+		"upload_cutoff": "32M",
+	}
+	if b.B2Endpoint != "" {
+		values["endpoint"] = b.B2Endpoint
+	}
+	return values
+}
+
+// B2BucketNames lists the buckets the key can see.
+func (b *Backend) B2BucketNames(ctx context.Context) ([]string, error) {
+	m, err := withDefaults("b2", b.b2Values(), nil)
+	if err != nil {
+		return nil, err
+	}
+	f, err := b2.NewFs(ctx, baseName, "", m)
+	if err != nil {
+		return nil, err
+	}
+	entries, err := f.List(ctx, "")
+	if err != nil {
+		return nil, err
+	}
+	names := []string{}
+	for _, e := range entries {
+		if d, ok := e.(fs.Directory); ok {
+			names = append(names, d.Remote())
+		}
+	}
+	return names, nil
+}
+
+// newB2Fs opens a folder in the B2 bucket. rclone's b2 backend takes the
+// bucket as the first part of the path.
+func (b *Backend) newB2Fs(ctx context.Context, name, root string) (fs.Fs, error) {
+	if b.B2KeyID == "" || b.B2Key == "" {
+		return nil, errors.New("not signed in to Backblaze")
+	}
+	m, err := withDefaults("b2", b.b2Values(), nil)
+	if err != nil {
+		return nil, err
+	}
+	f, err := b2.NewFs(ctx, name, b.B2Bucket+"/"+strings.Trim(root, "/"), m)
+	if err != nil {
+		return nil, err
+	}
+	// A listing makes rclone remember that the bucket exists. Without it
+	// the first upload tries to create the bucket, which a key without the
+	// writeBuckets capability may not do, and which would quietly make a
+	// new bucket if the name were wrong.
+	if _, err := f.List(ctx, ".lockling-probe"); err != nil {
+		if errors.Is(err, fs.ErrorDirNotFound) {
+			return nil, fmt.Errorf("bucket %q not found: %w", b.B2Bucket, err)
+		}
+		return nil, err
+	}
+	return newMarkerFs(ctx, f), nil
+}
+
+// TidyB2 deletes the older versions B2 keeps of files that were replaced,
+// and hidden and unfinished leftovers. Replacing a file in B2 keeps the old
+// copy (and bills for it) until it is deleted by version. It does nothing
+// for other providers.
+func (b *Backend) TidyB2(ctx context.Context, f fs.Fs) error {
+	if b.B2Bucket == "" {
+		return nil
+	}
+	if do := f.Features().CleanUp; do != nil {
+		return do(ctx)
+	}
+	return nil
+}
+
+// newDropboxFs opens a folder in the Lockling app folder of the person's
+// Dropbox.
+func (b *Backend) newDropboxFs(ctx context.Context, name, root string) (fs.Fs, error) {
+	if b.TokenJSON == "" {
+		return nil, errors.New("not signed in to Dropbox")
+	}
+	values := configmap.Simple{
+		// Our own app key replaces rclone's. A public app has no secret.
+		"client_id": b.DropboxAppKey,
+		"token":     b.TokenJSON,
+	}
+	m, err := withDefaults("dropbox", values, func(key, value string) {
+		if key == "token" && b.OnToken != nil {
+			b.OnToken(value)
+		}
+	})
+	if err != nil {
+		return nil, err
+	}
+	return dropbox.NewFs(ctx, name, strings.Trim(root, "/"), m)
 }
 
 // localPurge gives the local test backend the one-call folder delete
@@ -201,7 +325,7 @@ func (b *Backend) AppData(ctx context.Context) (fs.Fs, error) {
 	if b.IsLocal() {
 		return b.newFs(ctx, baseName, ".appdata")
 	}
-	if b.R2 != nil {
+	if b.Provider() != Google {
 		return b.newFs(ctx, baseName, b.top()+"/.appdata")
 	}
 	return b.newFsIn(ctx, baseName, "", "appDataFolder")
@@ -378,6 +502,13 @@ func Open(ctx context.Context, b *Backend, master vault.MasterKey, ctl *gate.Con
 	remote := dataName + ":" + dataRoot
 	if b.IsLocal() {
 		remote = dataName + ":" + filepath.ToSlash(filepath.Join(b.LocalDir, filepath.FromSlash(dataRoot)))
+	} else {
+		// Use the name rclone itself gives the backend. For B2 it starts
+		// with the bucket, and a name that differs from the one the
+		// backend registers under leaves a stale entry behind: after
+		// signing out of B2 and into Dropbox, crypt would find B2's
+		// files layer.
+		remote = fs.ConfigString(g)
 	}
 	// Register the gated backend so crypt finds it by name instead of
 	// looking for an rclone config file.

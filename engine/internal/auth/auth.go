@@ -1,7 +1,8 @@
 // Package auth runs browser sign-in for a desktop app: the browser
-// opens Google's page, Google sends the user back to a one-time listener
-// on 127.0.0.1, and the code is exchanged with PKCE. No password or token
-// ever passes through anyone but Google and this Mac.
+// opens the provider's page (Google, Cloudflare or Dropbox), the provider
+// sends the user back to a one-time listener on this Mac, and the code is
+// exchanged with PKCE. No password or token ever passes through anyone but
+// the provider and this Mac.
 package auth
 
 import (
@@ -18,6 +19,7 @@ import (
 	"time"
 
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/cloud"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/dropbox"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
 	"golang.org/x/oauth2"
 )
@@ -54,7 +56,7 @@ func Start(clientID, clientSecret string, timeout time.Duration) (*Flow, error) 
 	if clientID == "" {
 		return nil, errors.New("this build has no Google client ID; see docs/google-setup.md")
 	}
-	return start("Google", "127.0.0.1:0", "/", timeout, func(redirect string) *oauth2.Config {
+	return start("Google", "127.0.0.1:0", "", "/", timeout, func(redirect string) *oauth2.Config {
 		return cloud.OAuthConfig(clientID, clientSecret, redirect)
 	}, []oauth2.AuthCodeOption{oauth2.AccessTypeOffline, oauth2.SetAuthURLParam("prompt", "consent")})
 }
@@ -63,18 +65,39 @@ func StartCloudflare(clientID, scopes string, timeout time.Duration) (*Flow, err
 	if clientID == "" || scopes == "" {
 		return nil, errors.New("this build has no Cloudflare OAuth client; see docs/cloudflare-setup.md")
 	}
-	return start("Cloudflare", r2.CallbackAddress, r2.CallbackPath, timeout, func(redirect string) *oauth2.Config {
+	return start("Cloudflare", r2.CallbackAddress, "", r2.CallbackPath, timeout, func(redirect string) *oauth2.Config {
 		return r2.OAuthConfig(clientID, scopes, redirect)
 	}, nil)
 }
 
-func start(provider, address, callback string, timeout time.Duration,
+// StartDropbox begins Dropbox sign-in (code flow with PKCE, no client
+// secret). A refresh token is requested so Lockling stays signed in.
+func StartDropbox(appKey string, timeout time.Duration) (*Flow, error) {
+	return startDropbox(appKey, dropbox.CallbackAddress, timeout)
+}
+
+func startDropbox(appKey, address string, timeout time.Duration) (*Flow, error) {
+	if appKey == "" {
+		return nil, errors.New("this build has no Dropbox app key; see docs/dropbox-setup.md")
+	}
+	return start("Dropbox", address, dropbox.CallbackHost, dropbox.CallbackPath, timeout, func(redirect string) *oauth2.Config {
+		return dropbox.OAuthConfig(appKey, redirect)
+	}, []oauth2.AuthCodeOption{oauth2.SetAuthURLParam("token_access_type", "offline")})
+}
+
+// start listens on address and builds the sign-in URL. The redirect URI
+// names redirectHost when it is set, else the address that was opened.
+func start(provider, address, redirectHost, callback string, timeout time.Duration,
 	config func(string) *oauth2.Config, options []oauth2.AuthCodeOption) (*Flow, error) {
 	ln, err := net.Listen("tcp4", address)
 	if err != nil {
 		return nil, fmt.Errorf("couldn't open the local %s sign-in callback: %w", provider, err)
 	}
 	redirect := "http://" + ln.Addr().String() + callback
+	if redirectHost != "" {
+		_, port, _ := net.SplitHostPort(ln.Addr().String())
+		redirect = "http://" + net.JoinHostPort(redirectHost, port) + callback
+	}
 	conf := config(redirect)
 	state := random(24)
 	verifier := oauth2.GenerateVerifier()
@@ -120,6 +143,13 @@ func start(provider, address, callback string, timeout time.Duration,
 			if miss := cloud.MissingScopes(granted); len(miss) > 0 {
 				fmt.Fprintf(w, page, "Lockling needs both permissions", "Go back to Lockling, sign in again, and leave both Google Drive boxes ticked.")
 				f.finish(Result{Err: errors.New("Google sign-in left out a permission Lockling needs; sign in again and keep both Drive boxes ticked")})
+				return
+			}
+		}
+		if granted, _ := tok.Extra("scope").(string); provider == "Dropbox" && granted != "" {
+			if miss := dropbox.MissingScopes(granted); len(miss) > 0 {
+				fmt.Fprintf(w, page, "Lockling needs every permission", "Go back to Lockling, connect Dropbox again, and allow everything it asks for.")
+				f.finish(Result{Err: errors.New("Dropbox sign-in left out a permission Lockling needs; connect again and allow everything it asks for")})
 				return
 			}
 		}

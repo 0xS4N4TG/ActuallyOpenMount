@@ -34,6 +34,7 @@ import (
 type Config struct {
 	CloudflareClientID string `json:"cloudflareClientId"`
 	CloudflareScopes   string `json:"cloudflareScopes"`
+	DropboxAppKey      string `json:"dropboxAppKey"`
 
 	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
@@ -45,6 +46,10 @@ type Config struct {
 	// Development only: keep "the cloud" in a local folder. Never set by
 	// the app.
 	LocalDir string `json:"localDir,omitempty"`
+
+	// Tests point these at fake servers. The app never sets them.
+	b2Endpoint     string
+	dropboxAPIBase string
 }
 
 // Engine holds the session state.
@@ -61,8 +66,11 @@ type Engine struct {
 	vf       *vault.File
 	flow     *auth.Flow
 	r2SignIn *r2SignIn
-	stack    *storage.Stack
-	lastErr  string
+	// flowProvider is who the running browser sign-in (flow) is for.
+	flowProvider storage.Provider
+	b2Tidied     bool
+	stack        *storage.Stack
+	lastErr      string
 	// trashIDs are the IDs the last Recently Deleted listing showed;
 	// restore and delete-forever only accept those.
 	trashIDs map[string]bool
@@ -187,7 +195,7 @@ func (e *Engine) StartSignIn() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.flow = f
+	e.flow, e.flowProvider = f, storage.Google
 	return f.URL, nil
 }
 
@@ -195,7 +203,7 @@ func (e *Engine) StartSignIn() (string, error) {
 func (e *Engine) WaitSignIn(ctx context.Context) (string, *cloud.Account, error) {
 	e.mu.Lock()
 	f := e.flow
-	if e.r2SignIn != nil {
+	if e.r2SignIn != nil || e.flowProvider != storage.Google {
 		f = nil
 	}
 	e.mu.Unlock()
@@ -215,6 +223,7 @@ func (e *Engine) CancelSignIn() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.r2SignIn = nil
+	e.flowProvider = ""
 	if e.flow != nil {
 		e.flow.Cancel()
 		e.flow = nil
@@ -239,7 +248,7 @@ func (e *Engine) OpenSession(ctx context.Context, token string) (*cloud.Account,
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.backend != nil && e.backend.R2 != nil {
+	if e.backend != nil && e.backend.Provider() != storage.Google {
 		return nil, badRequest{errors.New("sign out before changing storage providers")}
 	}
 	e.token, e.ops, e.account, e.vf = token, ops, acct, nil
@@ -278,6 +287,7 @@ func (e *Engine) SignOut() error {
 	e.mu.Lock()
 	b := e.backend
 	e.token, e.ops, e.account, e.backend, e.vf = "", nil, nil, nil, nil
+	e.b2Tidied = false
 	e.mu.Unlock()
 	if b != nil && b.R2 != nil {
 		b.R2.Close()
@@ -437,14 +447,19 @@ type Keys struct {
 	VaultID     string `json:"vaultId"`
 }
 
-// CreateVault sets up a new Sealdrive for this account.
 func orphanDataError(b *storage.Backend) error {
-	if b.R2 != nil {
+	switch b.Provider() {
+	case storage.Cloudflare:
 		return errors.New("this R2 bucket has Lockling files but its key could not be found")
+	case storage.Backblaze:
+		return errors.New("this B2 bucket has Lockling files but its key could not be found")
+	case storage.Dropbox:
+		return errors.New("this Dropbox has Lockling files but its key could not be found")
 	}
 	return ErrOrphanData
 }
 
+// CreateVault sets up a new Sealdrive for this account.
 func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error) {
 	_, _, acct, err := e.session()
 	if err != nil {

@@ -48,7 +48,7 @@ func (e *Engine) startFP(vf *vault.File, st *storage.Stack) error {
 	host = strings.TrimSuffix(strings.TrimSuffix(host, ".local"), ".lan")
 	opt := fp.Options{HostName: host, Room: e.room}
 	e.mu.Lock()
-	supportsTrash := e.backend != nil && e.backend.R2 == nil && !e.cfg.isLocal()
+	supportsTrash := e.backend != nil && e.backend.Provider().Capabilities().RecentlyDeleted && !e.cfg.isLocal()
 	e.mu.Unlock()
 	if supportsTrash {
 		opt.Bin = engineBin{e}
