@@ -226,13 +226,16 @@ private struct WelcomeStep: View {
                 .frame(maxWidth: 260)
             }
             .glassButton(prominent: true).controlSize(.large)
-            Button {
-                model.signIn(.cloudflare)
-            } label: {
-                Label("Connect Cloudflare R2", systemImage: "cloud")
-                    .frame(maxWidth: 260)
+            // Only builds with a Cloudflare OAuth client (config/cloudflare.env) offer R2.
+            if !AppConfig.cloudflareClientID.isEmpty && !AppConfig.cloudflareScopes.isEmpty {
+                Button {
+                    model.signIn(.cloudflare)
+                } label: {
+                    Label("Connect Cloudflare R2", systemImage: "cloud")
+                        .frame(maxWidth: 260)
+                }
+                .glassButton().controlSize(.large)
             }
-            .glassButton().controlSize(.large)
             ErrorLine(text: model.message)
             Text("Free and open source under the GPL-3.0 licence.").font(.system(size: 11)).foregroundStyle(.secondary)
         }
