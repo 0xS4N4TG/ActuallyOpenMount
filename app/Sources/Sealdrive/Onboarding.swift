@@ -152,6 +152,130 @@ struct FinderStatusLine: View {
     }
 }
 
+/// The top of a provider's connect step: the app icon with the provider's
+/// mark on a small tile at its corner, a title and one line of help.
+struct ProviderHeader: View {
+    let mark: BrandMark
+    let title: String
+    let subtitle: String
+
+    var body: some View {
+        VStack(spacing: 12) {
+            AppLogo(size: 64)
+                .overlay(alignment: .bottomTrailing) {
+                    BrandMarkView(mark: mark)
+                        .frame(width: 16, height: 16)
+                        .padding(5)
+                        .background(RoundedRectangle(cornerRadius: 8, style: .continuous).fill(Surface.raised))
+                        .overlay(RoundedRectangle(cornerRadius: 8, style: .continuous).strokeBorder(Surface.line, lineWidth: 1))
+                        .shadow(color: .black.opacity(0.12), radius: 4, y: 2)
+                        .offset(x: 8, y: 6)
+                }
+                .padding(.bottom, 4)
+            Text(title).font(.system(size: 18, weight: .semibold))
+            Text(subtitle)
+                .font(.system(size: 12.5)).multilineTextAlignment(.center).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+}
+
+/// A grouped form: rows on a soft inset panel, split by hairlines, labels on
+/// the left and controls lined up on the right (like System Settings).
+struct FormGroup<Content: View>: View {
+    @ViewBuilder var content: () -> Content
+
+    var body: some View {
+        VStack(spacing: 0) { content() }
+            .background(RoundedRectangle(cornerRadius: 12, style: .continuous).fill(Surface.wash))
+            .overlay(RoundedRectangle(cornerRadius: 12, style: .continuous).strokeBorder(Surface.line, lineWidth: 1))
+    }
+}
+
+struct FormRow<Control: View>: View {
+    let label: String
+    @ViewBuilder var control: () -> Control
+
+    var body: some View {
+        HStack(spacing: 12) {
+            Text(label).font(.system(size: 13)).foregroundStyle(.secondary)
+                .fixedSize()
+            Spacer(minLength: 8)
+            control()
+        }
+        .frame(minHeight: 28)
+        .padding(.horizontal, 14)
+        .padding(.vertical, 8)
+    }
+}
+
+/// A menu picker that sits at the right of a FormRow and truncates long names.
+private struct RowPicker: View {
+    @Binding var selection: String
+    let options: [(id: String, name: String)]
+    var placeholder: String?
+
+    var body: some View {
+        Picker("", selection: $selection) {
+            if let placeholder { Text(placeholder).tag("") }
+            ForEach(options, id: \.id) { Text($0.name).tag($0.id) }
+        }
+        .labelsHidden()
+        .pickerStyle(.menu)
+        .fixedSize(horizontal: true, vertical: false)
+        .frame(maxWidth: 250, alignment: .trailing)
+    }
+}
+
+/// A borderless text field for a FormRow, right-aligned like a value.
+private struct RowField: View {
+    let placeholder: String
+    @Binding var text: String
+    var secure = false
+
+    var body: some View {
+        Group {
+            if secure { SecureField(placeholder, text: $text) } else { TextField(placeholder, text: $text) }
+        }
+        .textFieldStyle(.plain)
+        .multilineTextAlignment(.trailing)
+        .font(.system(size: 13, design: .monospaced))
+        .autocorrectionDisabled()
+        .noFocusRing()
+        .frame(maxWidth: 250)
+    }
+}
+
+/// The bottom of a connect step: the main button, a spinner while working,
+/// and Cancel as a quiet link.
+private struct StepActions: View {
+    let title: String
+    let enabled: Bool
+    let working: Bool
+    let action: () -> Void
+    let cancel: () -> Void
+
+    var body: some View {
+        VStack(spacing: 10) {
+            Button(action: action) {
+                HStack(spacing: 8) {
+                    if working { ProgressView().controlSize(.small) }
+                    Text(title)
+                }
+                .frame(maxWidth: 260)
+            }
+            .glassButton(prominent: true).controlSize(.large)
+            .disabled(!enabled || working)
+            Button("Cancel", action: cancel)
+                .buttonStyle(.plain)
+                .font(.system(size: 13))
+                .foregroundStyle(.secondary)
+                .disabled(working)
+        }
+        .padding(.top, 4)
+    }
+}
+
 /// Backblaze B2 has no sign-in page. The person makes an application key in
 /// Backblaze, pastes both halves here, and picks the bucket. The key goes to
 /// the engine, which checks it with Backblaze and keeps it in the Keychain.
@@ -167,71 +291,67 @@ private struct BackblazeStep: View {
 
     private var keyChanged: Bool { check != nil && (keyID != checkedKeyID || key != checkedKey) }
     private var canCheck: Bool { !keyID.trimmingCharacters(in: .whitespaces).isEmpty && !key.trimmingCharacters(in: .whitespaces).isEmpty }
+    private var checked: BackblazeCheck? { keyChanged ? nil : check }
 
     var body: some View {
-        VStack(spacing: 14) {
-            AppLogo(size: 72)
-            Text("Connect Backblaze B2").font(.system(size: 18, weight: .semibold))
-            Text("In Backblaze, make an Application Key for one private bucket with Read and Write access, then paste it here. Lockling keeps the key in your Mac's keychain.")
-                .font(.system(size: 12.5)).multilineTextAlignment(.center).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            Button("How to make a key") {
-                if let url = URL(string: "https://www.backblaze.com/docs/cloud-storage-create-and-manage-app-keys") { NSWorkspace.shared.open(url) }
-            }
-            .buttonStyle(TextLinkStyle())
-            VStack(spacing: 8) {
-                TextField("Key ID", text: $keyID).cleanField().autocorrectionDisabled()
-                SecureField("Application Key", text: $key).cleanField()
-                if let check, !keyChanged {
-                    if check.buckets.count > 1 || (check.buckets.count == 1 && !check.restricted) {
-                        Picker("Bucket", selection: $bucket) {
-                            if check.buckets.count > 1 { Text("Choose a bucket").tag("") }
-                            ForEach(check.buckets, id: \.self) { Text($0).tag($0) }
+        VStack(spacing: 16) {
+            ProviderHeader(mark: .backblaze, title: "Connect Backblaze B2",
+                           subtitle: "Make an application key in Backblaze for one private bucket, with Read and Write access, and paste it here.")
+            FormGroup {
+                FormRow(label: "Key ID") { RowField(placeholder: "005a1b2c…", text: $keyID) }
+                Hairline()
+                FormRow(label: "Application key") { RowField(placeholder: "Paste the key", text: $key, secure: true) }
+                if let checked {
+                    Hairline()
+                    FormRow(label: "Bucket") {
+                        if checked.buckets.count > 1 || (checked.buckets.count == 1 && !checked.restricted) {
+                            RowPicker(selection: $bucket, options: checked.buckets.map { ($0, $0) },
+                                      placeholder: checked.buckets.count > 1 ? "Choose a bucket" : nil)
+                        } else if checked.buckets.isEmpty {
+                            RowField(placeholder: "Bucket name", text: $bucket)
+                        } else {
+                            Text(checked.buckets[0]).font(.system(size: 13))
                         }
-                    } else if check.buckets.isEmpty {
-                        TextField("Bucket name", text: $bucket).cleanField().autocorrectionDisabled()
-                    } else {
-                        HStack {
-                            Text("Bucket").foregroundStyle(.secondary)
-                            Spacer()
-                            Text(check.buckets[0])
-                        }
-                        .font(.system(size: 13))
-                    }
-                    if !check.restricted {
-                        Text("This key can reach every bucket in your account. A key limited to one bucket is safer.")
-                            .font(.system(size: 11.5)).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
                     }
                 }
             }
             .disabled(model.working)
-            ErrorLine(text: model.message)
-            if let check, !keyChanged {
-                Button("Connect Bucket") {
-                    Task { await model.connectBackblaze(keyID: keyID, key: key, bucket: bucket) }
-                }
-                .glassButton(prominent: true)
-                .disabled(model.working || bucket.trimmingCharacters(in: .whitespaces).isEmpty)
-                .onAppear { if check.buckets.count == 1 { bucket = check.buckets[0] } }
-            } else {
-                Button("Check Key") {
-                    Task {
-                        let id = keyID, k = key
-                        if let result = await model.checkBackblazeKey(keyID: id, key: k) {
-                            checkedKeyID = id
-                            checkedKey = k
-                            bucket = result.buckets.count == 1 ? result.buckets[0] : ""
-                            check = result
-                            if result.buckets.isEmpty { model.message = nil }
-                        }
-                    }
-                }
-                .glassButton(prominent: true)
-                .disabled(model.working || !canCheck)
+            if let checked, !checked.restricted {
+                Text("This key can reach every bucket in your account. A key limited to one bucket is safer.")
+                    .font(.system(size: 11.5)).foregroundStyle(.secondary).multilineTextAlignment(.center)
+                    .fixedSize(horizontal: false, vertical: true)
             }
-            if model.working { ProgressView().controlSize(.small) }
-            Button("Cancel") { model.cancelBackblaze() }.disabled(model.working)
+            Button("How to make a key") {
+                if let url = URL(string: "https://www.backblaze.com/docs/cloud-storage-create-and-manage-app-keys") { NSWorkspace.shared.open(url) }
+            }
+            .buttonStyle(TextLinkStyle())
+            .font(.system(size: 12))
+            ErrorLine(text: model.message)
+            if let checked {
+                StepActions(title: "Connect Bucket",
+                            enabled: !bucket.trimmingCharacters(in: .whitespaces).isEmpty,
+                            working: model.working,
+                            action: { Task { await model.connectBackblaze(keyID: keyID, key: key, bucket: bucket) } },
+                            cancel: { model.cancelBackblaze() })
+                    .onAppear { if checked.buckets.count == 1 { bucket = checked.buckets[0] } }
+            } else {
+                StepActions(title: "Check Key", enabled: canCheck, working: model.working,
+                            action: {
+                                Task {
+                                    let id = keyID, k = key
+                                    if let result = await model.checkBackblazeKey(keyID: id, key: k) {
+                                        checkedKeyID = id
+                                        checkedKey = k
+                                        bucket = result.buckets.count == 1 ? result.buckets[0] : ""
+                                        check = result
+                                        if result.buckets.isEmpty { model.message = nil }
+                                    }
+                                }
+                            },
+                            cancel: { model.cancelBackblaze() })
+            }
+            Text("Lockling keeps the key in your Mac's keychain.")
+                .font(.system(size: 11)).foregroundStyle(.secondary)
         }
     }
 }
@@ -245,30 +365,40 @@ private struct CloudflareBucketStep: View {
     @State private var loading = false
 
     var body: some View {
-        VStack(spacing: 14) {
-            AppLogo(size: 72)
-            Text("Choose an R2 bucket").font(.system(size: 18, weight: .semibold))
-            Picker("Cloudflare account", selection: $accountID) {
-                ForEach(accounts) { Text($0.name).tag($0.id) }
+        VStack(spacing: 16) {
+            ProviderHeader(mark: .cloudflare, title: "Choose an R2 bucket",
+                           subtitle: "Pick a private bucket. Lockling keeps its encrypted files in a Sealdrive folder inside it.")
+            FormGroup {
+                FormRow(label: "Account") {
+                    if accounts.count > 1 {
+                        RowPicker(selection: $accountID, options: accounts.map { ($0.id, $0.name) })
+                    } else {
+                        Text(accounts.first?.name ?? "").font(.system(size: 13))
+                            .lineLimit(1).truncationMode(.middle)
+                    }
+                }
+                Hairline()
+                FormRow(label: "Bucket") {
+                    if loading {
+                        ProgressView().controlSize(.small)
+                    } else if buckets.isEmpty {
+                        Text("None found").font(.system(size: 13)).foregroundStyle(.secondary)
+                    } else {
+                        RowPicker(selection: $bucket, options: buckets.map { ($0, $0) },
+                                  placeholder: buckets.count > 1 ? "Choose a bucket" : nil)
+                    }
+                }
             }
             .disabled(model.working)
-            if loading {
-                ProgressView().controlSize(.small)
-            } else if !buckets.isEmpty {
-                Picker("R2 bucket", selection: $bucket) {
-                    if buckets.count > 1 { Text("Select a bucket").tag("") }
-                    ForEach(buckets, id: \.self) { Text($0).tag($0) }
-                }
-                .disabled(model.working)
-            }
             ErrorLine(text: model.message)
-            Button("Connect Bucket") {
-                guard let account = accounts.first(where: { $0.id == accountID }) else { return }
-                Task { await model.connectCloudflare(account, bucket: bucket) }
-            }
-            .glassButton(prominent: true)
-            .disabled(loading || bucket.isEmpty || model.working)
-            Button("Cancel") { model.cancelSignIn() }.disabled(model.working)
+            StepActions(title: "Connect Bucket",
+                        enabled: !loading && !bucket.isEmpty,
+                        working: model.working,
+                        action: {
+                            guard let account = accounts.first(where: { $0.id == accountID }) else { return }
+                            Task { await model.connectCloudflare(account, bucket: bucket) }
+                        },
+                        cancel: { model.cancelSignIn() })
         }
         .onAppear { accountID = accounts.first?.id ?? "" }
         .task(id: accountID) {
@@ -326,8 +456,11 @@ private struct WelcomeStep: View {
                 Button {
                     model.signIn(.dropbox)
                 } label: {
-                    Label("Connect Dropbox", systemImage: "shippingbox")
-                        .frame(maxWidth: 260)
+                    HStack(spacing: 10) {
+                        BrandMarkView(mark: .dropbox).frame(width: 18, height: 18)
+                        Text("Connect Dropbox")
+                    }
+                    .frame(maxWidth: 260)
                 }
                 .glassButton().controlSize(.large)
             }
@@ -335,8 +468,11 @@ private struct WelcomeStep: View {
             Button {
                 model.startBackblaze()
             } label: {
-                Label("Connect Backblaze B2", systemImage: "flame")
-                    .frame(maxWidth: 260)
+                HStack(spacing: 10) {
+                    BrandMarkView(mark: .backblaze).frame(width: 18, height: 18)
+                    Text("Connect Backblaze B2")
+                }
+                .frame(maxWidth: 260)
             }
             .glassButton().controlSize(.large)
             // Only builds with a Cloudflare OAuth client (config/cloudflare.env) offer R2.
@@ -344,8 +480,11 @@ private struct WelcomeStep: View {
                 Button {
                     model.signIn(.cloudflare)
                 } label: {
-                    Label("Connect Cloudflare R2", systemImage: "cloud")
-                        .frame(maxWidth: 260)
+                    HStack(spacing: 10) {
+                        BrandMarkView(mark: .cloudflare).frame(width: 18, height: 18)
+                        Text("Connect Cloudflare R2")
+                    }
+                    .frame(maxWidth: 260)
                 }
                 .glassButton().controlSize(.large)
             }
