@@ -14,6 +14,9 @@ enum Keychain {
 
     static let googleToken = "google-token"
     static let cloudflareToken = "cloudflare-token"
+    /// The Backblaze application key (key ID, key and bucket as JSON).
+    static let backblazeToken = "backblaze-token"
+    static let dropboxToken = "dropbox-token"
     static func masterKey(_ vaultId: String) -> String { "master-key-\(vaultId)" }
 
     static func get(_ account: String) -> String? {

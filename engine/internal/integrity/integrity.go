@@ -691,6 +691,72 @@ func (m *Manifest) Purged(dir string) {
 	}
 }
 
+// consumed is the nonce a deleted file's entry gets once it has been
+// restored or removed for good. No real nonce looks like it.
+const consumed = "consumed"
+
+// checkTrashed says whether header and size are those of the file a delete
+// kept under the key from. Call with mu held. Only an upload that was
+// still on its way when the file was deleted may show its older nonce.
+func (m *Manifest) checkTrashed(from string, header []byte, size int64) (string, error) {
+	n, ok := nonceOf(header)
+	if !ok {
+		return "", ErrChanged
+	}
+	e, have := m.entries[from]
+	switch {
+	case have && e.Nonce == n || have && e.Size == -1 && e.Prev != "" && e.Prev == n:
+		if e.Size >= 0 && size >= 0 && e.Size != size {
+			return "", ErrChanged
+		}
+	case have || m.complete:
+		// Not the file that was deleted, one the list never knew, or
+		// one that was already restored or removed.
+		return "", ErrChanged
+	}
+	return n, nil
+}
+
+// CheckTrashed checks a file in Recently Deleted against the signed list,
+// without changing it.
+func (m *Manifest) CheckTrashed(from string, header []byte, size int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	_, err := m.checkTrashed(from, header, size)
+	return err
+}
+
+// Restored records a file coming back from Recently Deleted. The delete
+// kept its entry under the key from (see Moved and Removed); the file has
+// to be the one that entry describes. The entry is used up: the same
+// deleted file can't be restored again.
+func (m *Manifest) Restored(from, to string, header []byte, size int64) error {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	n, err := m.checkTrashed(from, header, size)
+	if err != nil {
+		return err
+	}
+	m.set(map[string]Entry{to: {Nonce: n, Size: size}, from: {Nonce: consumed, Size: 0, Del: true}})
+	return nil
+}
+
+// Discarded uses up the entries of a deleted file or folder kept under
+// the key dir, after it was removed for good or restored.
+func (m *Manifest) Discarded(dir string) {
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	ch := map[string]Entry{}
+	for p, e := range m.entries {
+		if (p == dir || under(p, dir)) && e.Nonce != consumed {
+			ch[p] = Entry{Nonce: consumed, Size: 0, Del: true}
+		}
+	}
+	if len(ch) > 0 {
+		m.set(ch)
+	}
+}
+
 // CheckOpen checks a download's header against the manifest.
 func (m *Manifest) CheckOpen(ctx context.Context, remote string, header []byte, size int64) error {
 	n, ok := nonceOf(header)

@@ -550,6 +550,76 @@ func TestMovesMatchedByDriveIDAndBin(t *testing.T) {
 	}
 }
 
+// idBin is a bin that has no object IDs of its own: it gives an item an ID
+// when the item is deleted, and says where a restored item went.
+type idBin struct {
+	fakeBin
+	placed map[string]string
+}
+
+func (b *idBin) RestoredPath(id string) (string, bool) { p, ok := b.placed[id]; return p, ok }
+
+// An item sent to a bin that makes its IDs at delete time keeps its ID in
+// Finder's Trash, and again when it is put back.
+func TestBinWithoutObjectIDsKeepsTheItemID(t *testing.T) {
+	e := newEnv(t)
+	e.writeCloud("x/a.txt", []byte("hello"))
+	ctx := context.Background()
+	if err := e.tree.SyncAll(ctx); err != nil {
+		t.Fatal(err)
+	}
+	a, err := e.tree.S.ByPath("x/a.txt")
+	if err != nil {
+		t.Fatal(err)
+	}
+	bin := &idBin{placed: map[string]string{}}
+	e.tree.SetOptions(Options{Bin: bin, HostName: "Test Mac", SyncBinAfterTrash: true})
+
+	// The engine's delete makes the bin entry; Finder's item list follows.
+	deleted := time.Unix(500, 0)
+	bin.entries = []BinEntry{{DriveID: "t1", Name: "a.txt", Size: 5, Trashed: deleted, Origin: "x/a.txt"}}
+	if errs := e.tree.TrashMany(ctx, []string{a.ID}); len(errs) != 0 {
+		t.Fatalf("trash: %v", errs)
+	}
+	trash := e.children(TrashID)
+	if len(trash) != 1 || trash[0].ID != a.ID || trash[0].Name != "a.txt" || trash[0].Trashed == nil || trash[0].Trashed.Unix() != 500 {
+		t.Fatalf("Finder trash: %+v", trash)
+	}
+	if rec, err := e.tree.S.ByDriveID("t1"); err != nil || rec.ID != a.ID {
+		t.Fatalf("bin ID not bound to the record: %+v %v", rec, err)
+	}
+	// Someone else's deleted item has no record here and gets a new one.
+	bin.entries = append(bin.entries, BinEntry{DriveID: "t2", Name: "b.txt", Trashed: time.Unix(600, 0), Origin: "x/b.txt"})
+	if err := e.tree.SyncBin(ctx); err != nil {
+		t.Fatal(err)
+	}
+	if n := len(e.children(TrashID)); n != 2 {
+		t.Fatalf("trash: %d items", n)
+	}
+
+	// Put Back: the item returns to x with the same ID, even though the
+	// listing alone has nothing to match it by.
+	bin.onRest = func(id string) {
+		e.writeCloud("x/a.txt", []byte("hello"))
+		bin.placed[id] = "x/a.txt"
+		bin.entries = bin.entries[1:]
+	}
+	body, _ := json.Marshal(map[string]any{"id": a.ID, "parent": e.idOf("x")})
+	var out Item
+	if code, _, msg := e.do("POST", "/fp/item", nil, bytes.NewReader(body), nil, &out); code != 200 {
+		t.Fatalf("put back: %d %s", code, msg)
+	}
+	if out.ID != a.ID || out.Parent != e.idOf("x") || out.Name != "a.txt" {
+		t.Fatalf("put back: %+v", out)
+	}
+	if back, err := e.tree.S.ByPath("x/a.txt"); err != nil || back.ID != a.ID {
+		t.Fatalf("path index: %+v %v", back, err)
+	}
+	if n := len(e.children(TrashID)); n != 1 {
+		t.Fatalf("trash after put back: %d items", n)
+	}
+}
+
 func (e *env) idOf(p string) string {
 	e.t.Helper()
 	r, err := e.tree.S.ByPath(p)

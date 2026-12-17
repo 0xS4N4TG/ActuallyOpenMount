@@ -17,7 +17,7 @@
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
-VERSION="${VERSION:-0.1.4}"
+VERSION="${VERSION:-0.1.5}"
 BUILD_NUMBER="${BUILD_NUMBER:-$(date +%Y%m%d%H%M)}"
 OUT="$ROOT/build"
 PROJECT_ONLY=0
@@ -69,6 +69,17 @@ if [[ ! "$CLOUDFLARE_APP_ID" =~ ^[A-Za-z0-9._-]*$ || ! "$CLOUDFLARE_APP_SCOPES" 
   exit 1
 fi
 
+# Dropbox app key (public, no secret; "App folder" app with PKCE). See docs/dropbox-setup.md.
+if [[ -f "$ROOT/config/dropbox.env" ]]; then
+  # shellcheck disable=SC1091
+  source "$ROOT/config/dropbox.env"
+fi
+DROPBOX_APP_KEY="${SEALDRIVE_DROPBOX_APP_KEY:-}"
+if [[ ! "$DROPBOX_APP_KEY" =~ ^[A-Za-z0-9]*$ ]]; then
+  echo "error: the Dropbox app key has unexpected characters." >&2
+  exit 1
+fi
+
 # Sparkle updates. The public half of the update signing key is committed
 # (config/sparkle-public-key); the private half stays in the maintainer's
 # login Keychain. Without the key file the build has no updater.
@@ -95,6 +106,7 @@ sed -e "s|@VERSION@|$VERSION|g" \
     -e "s|@CLIENT_SECRET@|$CLIENT_SECRET|g" \
     -e "s|@CLOUDFLARE_CLIENT_ID@|$CLOUDFLARE_APP_ID|g" \
     -e "s|@CLOUDFLARE_SCOPES@|$CLOUDFLARE_APP_SCOPES|g" \
+    -e "s|@DROPBOX_APP_KEY@|$DROPBOX_APP_KEY|g" \
     -e "s|@SPARKLE_FEED@|$SPARKLE_FEED|g" \
     -e "s|@SPARKLE_KEY@|$SPARKLE_KEY|g" \
     "$ROOT/app/Info.plist.in" > "$GEN/Info.plist"

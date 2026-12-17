@@ -80,7 +80,8 @@ final class FinderDomain: ObservableObject {
             // domain's local state (downloaded copies, Keep Downloaded
             // pins) is untouched, and the identifier never changes.
             let d = NSFileProviderDomain(identifier: id, displayName: Self.displayName)
-            // Finder's Trash shows the Drive bin (PRD 6.5).
+            // Finder's Trash shows Recently Deleted (PRD 6.5): the Drive bin, or the
+            // trash folder in the person's own R2, B2 or Dropbox storage.
             d.supportsSyncingTrash = true
             if #available(macOS 15.0, *) {
                 // Fallback for the extension if it can't read

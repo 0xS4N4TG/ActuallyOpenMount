@@ -470,7 +470,7 @@ struct StorageCard: View {
         .frame(height: 12)
         .animation(.easeOut(duration: 0.2), value: parts.map(\.bytes))
         .accessibilityElement()
-        .accessibilityLabel("Google Drive storage")
+        .accessibilityLabel("\(model.storageProvider.name) storage")
     }
 
     private func legendRow(_ name: String, _ size: String, color: Color) -> some View {

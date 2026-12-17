@@ -135,6 +135,14 @@ struct CloudflareAccount: Codable, Equatable, Identifiable {
     var name: String
 }
 
+/// The answer to checking a Backblaze B2 application key.
+struct BackblazeCheck: Codable {
+    /// Buckets the key can use. Empty when the key can't list them.
+    var buckets: [String]
+    /// True when the key is limited to certain buckets.
+    var restricted: Bool
+}
+
 struct SignInResult: Codable {
     var token: String
     var account: Account?
@@ -162,6 +170,7 @@ struct EngineConfig: Encodable {
     var clientSecret: String
     var cloudflareClientId: String
     var cloudflareScopes: String
+    var dropboxAppKey: String
     var supportDir: String
     var cacheDir: String
     var apiToken: String

@@ -181,7 +181,7 @@ func (e *Engine) Share(ctx context.Context, p string, ttl time.Duration) (*Share
 	if err != nil {
 		return nil, err
 	}
-	if b.R2 != nil {
+	if !b.Provider().Capabilities().ShareLinks {
 		return nil, badRequest{errors.New("share links are available with Google Drive")}
 	}
 	p = clean(p)

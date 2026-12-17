@@ -39,6 +39,8 @@ enum AppConfig {
     }
     static var cloudflareClientID: String { Bundle.main.object(forInfoDictionaryKey: "SealdriveCloudflareClientID") as? String ?? "" }
     static var cloudflareScopes: String { Bundle.main.object(forInfoDictionaryKey: "SealdriveCloudflareScopes") as? String ?? "" }
+    /// The public Dropbox app key from config/dropbox.env. Empty hides Connect Dropbox.
+    static var dropboxAppKey: String { Bundle.main.object(forInfoDictionaryKey: "SealdriveDropboxAppKey") as? String ?? "" }
     static var version: String { Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? "dev" }
 }
 
@@ -50,6 +52,8 @@ final class AppModel: ObservableObject {
         case signedOut
         case signingIn
         case pickCloudflareBucket([CloudflareAccount])
+        /// Backblaze B2 has no sign-in page: the person pastes an application key.
+        case connectBackblaze
         case checking
         case createPassword
         case showRecoveryKey(String)
@@ -61,17 +65,51 @@ final class AppModel: ObservableObject {
         case ready
     }
 
-    enum StorageProvider: String {
-        case google, cloudflare
+    /// Features a provider has beyond plain storage. Keep this table in step
+    /// with Provider.Capabilities in engine/internal/storage/provider.go.
+    struct ProviderCapabilities: Equatable {
+        /// Deleted items wait in a bin for 30 days and can be restored. Google Drive has its own bin;
+        /// the other providers keep one inside the person's own bucket or folder.
+        var recentlyDeleted: Bool
+        /// Earlier versions of a file can be listed and restored.
+        var versions: Bool
+        /// Expiring share links.
+        var shareLinks: Bool
 
-        var name: String { self == .cloudflare ? "Cloudflare R2" : "Google Drive" }
-        var keychainItem: String { self == .cloudflare ? Keychain.cloudflareToken : Keychain.googleToken }
+        static let all = ProviderCapabilities(recentlyDeleted: true, versions: true, shareLinks: true)
+        /// Recently Deleted only (R2, B2 and Dropbox).
+        static let binOnly = ProviderCapabilities(recentlyDeleted: true, versions: false, shareLinks: false)
+    }
+
+    enum StorageProvider: String, CaseIterable {
+        case google, cloudflare, backblaze, dropbox
+
+        var name: String {
+            switch self {
+            case .google: return "Google Drive"
+            case .cloudflare: return "Cloudflare R2"
+            case .backblaze: return "Backblaze B2"
+            case .dropbox: return "Dropbox"
+            }
+        }
+
+        var keychainItem: String {
+            switch self {
+            case .google: return Keychain.googleToken
+            case .cloudflare: return Keychain.cloudflareToken
+            case .backblaze: return Keychain.backblazeToken
+            case .dropbox: return Keychain.dropboxToken
+            }
+        }
+
+        /// Versions and share links use Google Drive features. Recently Deleted works everywhere.
+        var capabilities: ProviderCapabilities { self == .google ? .all : .binOnly }
     }
 
     static let shared = AppModel()
 
     @Published private(set) var storageProvider: StorageProvider = .google
-    var usesCloudflare: Bool { storageProvider == .cloudflare }
+    var capabilities: ProviderCapabilities { storageProvider.capabilities }
 
     @Published var phase: Phase = .starting
     @Published var status = EngineStatus.empty
@@ -136,6 +174,7 @@ final class AppModel: ObservableObject {
             try? cacheURL.setResourceValues(rv)
             let cfg = EngineConfig(clientId: AppConfig.clientID, clientSecret: AppConfig.clientSecret,
                                    cloudflareClientId: AppConfig.cloudflareClientID, cloudflareScopes: AppConfig.cloudflareScopes,
+                                   dropboxAppKey: AppConfig.dropboxAppKey,
                                    supportDir: support.path, cacheDir: caches.path,
                                    apiToken: engine.apiToken, topFolder: "Sealdrive")
             do {
@@ -159,16 +198,19 @@ final class AppModel: ObservableObject {
     /// Picks up where this Mac left off: saved cloud sign-in, then key, then connect.
     func resume() async {
         if !engine.isRunning { await start(); return }
-        let r2Token = Keychain.get(Keychain.cloudflareToken)
-        storageProvider = r2Token == nil ? .google : .cloudflare
-        guard let token = r2Token ?? Keychain.get(Keychain.googleToken) else { phase = .signedOut; return }
+        // Each provider keeps its own item. Use the first one that has a sign-in.
+        guard let saved = StorageProvider.allCases.reversed().first(where: { Keychain.get($0.keychainItem) != nil }),
+              let token = Keychain.get(saved.keychainItem) else { phase = .signedOut; return }
+        storageProvider = saved
         phase = .checking
         do {
             let result: [String: Account?] = try await engine.post("/session",
                 ["token": token, "provider": storageProvider.rawValue])
             status.account = result["account"] ?? nil
         } catch let e as EngineError where e.kind == "notSignedIn" || e.kind == "badRequest" {
+            // The saved sign-in no longer works (Backblaze key deleted, Dropbox access removed).
             Keychain.delete(storageProvider.keychainItem)
+            if e.kind == "badRequest" { message = e.message }
             phase = .signedOut
             return
         } catch {
@@ -213,6 +255,10 @@ final class AppModel: ObservableObject {
             message = "This build has no Google OAuth client. See docs/google-setup.md."
             return
         }
+        if provider == .dropbox && AppConfig.dropboxAppKey.isEmpty {
+            message = "This build has no Dropbox app key. See docs/dropbox-setup.md."
+            return
+        }
         message = nil
         storageProvider = provider
         phase = .signingIn
@@ -220,7 +266,12 @@ final class AppModel: ObservableObject {
             await signInCancellation?.value
             guard !Task.isCancelled else { return }
             do {
-                let route = provider == .cloudflare ? "/auth/cloudflare/start" : "/auth/start"
+                let route: String
+                switch provider {
+                case .cloudflare: route = "/auth/cloudflare/start"
+                case .dropbox: route = "/auth/dropbox/start"
+                default: route = "/auth/start"
+                }
                 let start: [String: String] = try await engine.post(route)
                 try Task.checkCancellation()
                 guard let s = start["url"], let url = URL(string: s), NSWorkspace.shared.open(url) else {
@@ -238,7 +289,7 @@ final class AppModel: ObservableObject {
                         phase = .pickCloudflareBucket(accounts)
                     }
                 } else {
-                    let result: SignInResult = try await engine.post("/auth/wait")
+                    let result: SignInResult = try await engine.post(provider == .dropbox ? "/auth/dropbox/wait" : "/auth/wait")
                     try Task.checkCancellation()
                     await finishSignIn(result)
                 }
@@ -248,6 +299,50 @@ final class AppModel: ObservableObject {
                     cancelSignIn()
                 }
             }
+        }
+    }
+
+    // MARK: Backblaze B2
+
+    /// Opens the Backblaze form. There is no browser step.
+    func startBackblaze() {
+        message = nil
+        storageProvider = .backblaze
+        phase = .connectBackblaze
+    }
+
+    func cancelBackblaze() {
+        message = nil
+        phase = .signedOut
+    }
+
+    /// Asks the engine whether the key works and which buckets it reaches.
+    /// The key goes to the engine and Backblaze only. It is not stored until
+    /// the person connects.
+    func checkBackblazeKey(keyID: String, key: String) async -> BackblazeCheck? {
+        guard !working else { return nil }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            return try await engine.post("/auth/backblaze/check", ["keyId": keyID, "applicationKey": key])
+        } catch {
+            message = (error as? EngineError)?.message ?? error.localizedDescription
+            return nil
+        }
+    }
+
+    func connectBackblaze(keyID: String, key: String, bucket: String) async {
+        guard !working else { return }
+        working = true
+        message = nil
+        defer { working = false }
+        do {
+            let result: SignInResult = try await engine.post("/auth/backblaze/connect",
+                ["keyId": keyID, "applicationKey": key, "bucket": bucket])
+            await finishSignIn(result)
+        } catch {
+            message = (error as? EngineError)?.message ?? error.localizedDescription
         }
     }
 

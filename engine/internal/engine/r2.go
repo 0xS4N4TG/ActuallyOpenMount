@@ -35,7 +35,7 @@ func (e *Engine) startR2SignIn() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.flow = f
+	e.flow, e.flowProvider = f, storage.Cloudflare
 	e.r2SignIn = &r2SignIn{flow: f}
 	return f.URL, nil
 }
@@ -170,20 +170,10 @@ func (e *Engine) installR2Session(b *storage.Backend, session *r2.Session) *clou
 	identity := "r2:" + b.R2Account + ":" + b.R2Bucket
 	acct := &cloud.Account{UserID: identity, Name: session.Account.Name, Bucket: b.R2Bucket}
 	raw, _ := json.Marshal(session)
-	e.backend, e.ops, e.account, e.vf = b, r2AccountOps{account: acct}, acct, nil
+	e.backend, e.ops, e.account, e.vf = b, accountOps{account: acct}, acct, nil
 	e.token = string(raw)
 	e.tokenGen++
 	return acct
-}
-
-// R2 has no bin or revision history. Keep the common account API available.
-type r2AccountOps struct {
-	cloud.Local
-	account *cloud.Account
-}
-
-func (o r2AccountOps) Account(context.Context) (*cloud.Account, error) {
-	return o.account, nil
 }
 
 // CloseCloudCredentials releases credentials after the drive has been ejected.

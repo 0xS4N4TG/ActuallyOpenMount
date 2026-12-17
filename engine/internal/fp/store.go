@@ -42,6 +42,7 @@ type Record struct {
 	Gen            uint64    `json:"gen"`               // bumped when the content changes
 	Pinned         bool      `json:"pinned,omitempty"`  // Keep Downloaded
 	Trashed        time.Time `json:"trashed,omitempty"` // when it went to the Drive bin (items under TrashID)
+	Origin         string    `json:"origin,omitempty"`  // path it had before it went to the bin
 	ContentVersion string    `json:"contentVersion"`
 	MetaVersion    string    `json:"metadataVersion"`
 }

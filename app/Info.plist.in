@@ -39,6 +39,8 @@
 	<string>@CLOUDFLARE_CLIENT_ID@</string>
 	<key>SealdriveCloudflareScopes</key>
 	<string>@CLOUDFLARE_SCOPES@</string>
+	<key>SealdriveDropboxAppKey</key>
+	<string>@DROPBOX_APP_KEY@</string>
 	<key>SUFeedURL</key>
 	<string>@SPARKLE_FEED@</string>
 	<key>SUPublicEDKey</key>

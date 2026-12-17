@@ -47,7 +47,7 @@ struct MenuBarView: View {
                         .padding(.vertical, 12)
                         .transition(.opacity)
                 }
-                if model.status.connected && !model.usesCloudflare {
+                if model.status.connected && model.capabilities.shareLinks {
                     RecentLinksSection()
                         .padding(.horizontal, 16)
                         .padding(.vertical, 10)

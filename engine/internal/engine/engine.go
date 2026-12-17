@@ -34,6 +34,7 @@ import (
 type Config struct {
 	CloudflareClientID string `json:"cloudflareClientId"`
 	CloudflareScopes   string `json:"cloudflareScopes"`
+	DropboxAppKey      string `json:"dropboxAppKey"`
 
 	ClientID     string `json:"clientId"`
 	ClientSecret string `json:"clientSecret"`
@@ -45,6 +46,10 @@ type Config struct {
 	// Development only: keep "the cloud" in a local folder. Never set by
 	// the app.
 	LocalDir string `json:"localDir,omitempty"`
+
+	// Tests point these at fake servers. The app never sets them.
+	b2Endpoint     string
+	dropboxAPIBase string
 }
 
 // Engine holds the session state.
@@ -61,11 +66,19 @@ type Engine struct {
 	vf       *vault.File
 	flow     *auth.Flow
 	r2SignIn *r2SignIn
-	stack    *storage.Stack
-	lastErr  string
+	// flowProvider is who the running browser sign-in (flow) is for.
+	flowProvider storage.Provider
+	b2Tidied     bool
+	stack        *storage.Stack
+	lastErr      string
 	// trashIDs are the IDs the last Recently Deleted listing showed;
 	// restore and delete-forever only accept those.
 	trashIDs map[string]bool
+	// restoredTo is where Recently Deleted items went when restored, by
+	// ID (stores that keep their own bin), for Finder's Put Back.
+	restoredTo map[string]string
+	// trashNow is the clock Recently Deleted uses; tests replace it.
+	trashNow func() time.Time
 
 	idxMu     sync.Mutex
 	idx       []SearchHit
@@ -187,7 +200,7 @@ func (e *Engine) StartSignIn() (string, error) {
 	if err != nil {
 		return "", err
 	}
-	e.flow = f
+	e.flow, e.flowProvider = f, storage.Google
 	return f.URL, nil
 }
 
@@ -195,7 +208,7 @@ func (e *Engine) StartSignIn() (string, error) {
 func (e *Engine) WaitSignIn(ctx context.Context) (string, *cloud.Account, error) {
 	e.mu.Lock()
 	f := e.flow
-	if e.r2SignIn != nil {
+	if e.r2SignIn != nil || e.flowProvider != storage.Google {
 		f = nil
 	}
 	e.mu.Unlock()
@@ -215,6 +228,7 @@ func (e *Engine) CancelSignIn() {
 	e.mu.Lock()
 	defer e.mu.Unlock()
 	e.r2SignIn = nil
+	e.flowProvider = ""
 	if e.flow != nil {
 		e.flow.Cancel()
 		e.flow = nil
@@ -239,7 +253,7 @@ func (e *Engine) OpenSession(ctx context.Context, token string) (*cloud.Account,
 	}
 	e.mu.Lock()
 	defer e.mu.Unlock()
-	if e.backend != nil && e.backend.R2 != nil {
+	if e.backend != nil && e.backend.Provider() != storage.Google {
 		return nil, badRequest{errors.New("sign out before changing storage providers")}
 	}
 	e.token, e.ops, e.account, e.vf = token, ops, acct, nil
@@ -278,6 +292,7 @@ func (e *Engine) SignOut() error {
 	e.mu.Lock()
 	b := e.backend
 	e.token, e.ops, e.account, e.backend, e.vf = "", nil, nil, nil, nil
+	e.b2Tidied = false
 	e.mu.Unlock()
 	if b != nil && b.R2 != nil {
 		b.R2.Close()
@@ -437,14 +452,19 @@ type Keys struct {
 	VaultID     string `json:"vaultId"`
 }
 
-// CreateVault sets up a new Sealdrive for this account.
 func orphanDataError(b *storage.Backend) error {
-	if b.R2 != nil {
+	switch b.Provider() {
+	case storage.Cloudflare:
 		return errors.New("this R2 bucket has Lockling files but its key could not be found")
+	case storage.Backblaze:
+		return errors.New("this B2 bucket has Lockling files but its key could not be found")
+	case storage.Dropbox:
+		return errors.New("this Dropbox has Lockling files but its key could not be found")
 	}
 	return ErrOrphanData
 }
 
+// CreateVault sets up a new Sealdrive for this account.
 func (e *Engine) CreateVault(ctx context.Context, password string) (*Keys, error) {
 	_, _, acct, err := e.session()
 	if err != nil {
@@ -711,6 +731,12 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	e.stack, e.lastErr = st, ""
 	e.man, e.checkState, e.checkErr = man, "checking", ""
 	e.mu.Unlock()
+	if st.Trash != nil {
+		st.Trash.SetBusy(func(p string) (bool, bool) {
+			n, err := st.VFS.Stat(p)
+			return err == nil, err == nil && n.IsDir()
+		})
+	}
 	man.Run()
 	go e.checkIntegrity(man, st)
 	if err := e.startFP(vf, st); err != nil {
@@ -1310,7 +1336,9 @@ type DeletedItem struct {
 	IsDir     bool      `json:"isDir"`
 	Size      int64     `json:"size"`
 	DeletedAt time.Time `json:"deletedAt"`
-	ExpiresAt time.Time `json:"expiresAt"` // Google empties its trash after 30 days
+	ExpiresAt time.Time `json:"expiresAt"` // the bin is emptied 30 days after a delete
+	// origin is the path the item had in the drive (not sent to the app).
+	origin string
 }
 
 // Trash lists Recently Deleted, newest first.
@@ -1322,6 +1350,9 @@ func (e *Engine) Trash(ctx context.Context) ([]DeletedItem, error) {
 	st, err := e.stackOrErr()
 	if err != nil {
 		return nil, err
+	}
+	if st.Trash != nil {
+		return e.appTrash(ctx, st)
 	}
 	items, err := ops.ListTrash(ctx)
 	if err != nil {
@@ -1374,6 +1405,38 @@ func (e *Engine) Trash(ctx context.Context) ([]DeletedItem, error) {
 	return out, nil
 }
 
+// appTrash lists Recently Deleted for storage that keeps it in the
+// person's own folder (R2, B2, Dropbox), newest first.
+func (e *Engine) appTrash(ctx context.Context, st *storage.Stack) ([]DeletedItem, error) {
+	items, err := st.Trash.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []DeletedItem{}
+	for _, it := range items {
+		plain, err := st.Trash.PlainPath(it)
+		if err != nil {
+			continue // not one of ours, or a different key
+		}
+		size := it.Size
+		if !it.Dir {
+			if d, err := st.Cipher.DecryptedSize(it.Size); err == nil {
+				size = d
+			}
+		}
+		out = append(out, DeletedItem{ID: it.ID, Name: path.Base(plain), IsDir: it.Dir, Size: size,
+			DeletedAt: it.DeletedAt, ExpiresAt: it.DeletedAt.Add(storage.TrashRetention), origin: plain})
+	}
+	ids := make(map[string]bool, len(out))
+	for _, it := range out {
+		ids[it.ID] = true
+	}
+	e.mu.Lock()
+	e.trashIDs = ids
+	e.mu.Unlock()
+	return out, nil
+}
+
 func (e *Engine) listedInTrash(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1391,6 +1454,17 @@ func (e *Engine) setErr(err error) {
 
 // RestoreDeleted puts an item back where it was.
 func (e *Engine) RestoreDeleted(ctx context.Context, id string) error {
+	if err := e.restoreDeleted(ctx, id); err != nil {
+		return err
+	}
+	e.fpSyncBin()
+	e.fpResyncAll()
+	return nil
+}
+
+// restoreDeleted does the restore and leaves the item store alone. Finder's
+// Put Back brings the item store up to date itself, in its own order.
+func (e *Engine) restoreDeleted(ctx context.Context, id string) error {
 	_, ops, _, err := e.session()
 	if err != nil {
 		return err
@@ -1398,15 +1472,28 @@ func (e *Engine) RestoreDeleted(ctx context.Context, id string) error {
 	if err := e.listedInTrash(id); err != nil {
 		return err
 	}
-	if err := ops.Restore(ctx, id); err != nil {
+	if st, err := e.stackOrErr(); err == nil && st.Trash != nil {
+		p, err := st.Trash.Restore(ctx, id)
+		if err != nil {
+			return err
+		}
+		e.mu.Lock()
+		if e.restoredTo == nil {
+			e.restoredTo = map[string]string{}
+		}
+		e.restoredTo[id] = p
+		delete(e.trashIDs, id)
+		e.mu.Unlock()
+		if t, err := e.fpTreeOrErr(); err == nil {
+			t.Unbury(p) // a delete a moment ago still hides the path
+		}
+	} else if err := ops.Restore(ctx, id); err != nil {
 		return err
 	}
 	if st, err := e.stackOrErr(); err == nil {
 		st.VFS.FlushDirCache()
 	}
 	e.invalidateIndex()
-	e.fpSyncBin()
-	e.fpResyncAll()
 	return nil
 }
 
@@ -1419,7 +1506,11 @@ func (e *Engine) DeleteForever(ctx context.Context, id string) error {
 	if err := e.listedInTrash(id); err != nil {
 		return err
 	}
-	if err := ops.DeleteForever(ctx, id); err != nil {
+	if st, err := e.stackOrErr(); err == nil && st.Trash != nil {
+		if err := st.Trash.DeleteForever(ctx, id); err != nil {
+			return err
+		}
+	} else if err := ops.DeleteForever(ctx, id); err != nil {
 		return err
 	}
 	e.mu.Lock()

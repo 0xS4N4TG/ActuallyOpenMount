@@ -11,8 +11,11 @@ import (
 	"strconv"
 	"time"
 
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/backblaze"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/cloud"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fp"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/storage"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	rfs "github.com/rclone/rclone/fs"
 )
@@ -78,6 +81,34 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		token, acct, err := e.selectR2Bucket(r.Context(), in.Account, in.Bucket)
 		return m{"token": token, "account": acct}, err
 	})
+	// Backblaze B2 has no sign-in page: the person pastes an application
+	// key. check validates the key and lists its buckets; connect opens
+	// the session and returns the token to keep in the Keychain.
+	post("/auth/backblaze/check", func(r *http.Request) (any, error) {
+		var in backblaze.Credentials
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		return e.checkB2Key(r.Context(), in)
+	})
+	post("/auth/backblaze/connect", func(r *http.Request) (any, error) {
+		var in backblaze.Credentials
+		if err := decode(r, &in); err != nil {
+			return nil, err
+		}
+		token, acct, err := e.connectB2(r.Context(), in)
+		return m{"token": token, "account": acct}, err
+	})
+	post("/auth/dropbox/start", func(r *http.Request) (any, error) {
+		u, err := e.startDropboxSignIn()
+		return m{"url": u}, err
+	})
+	post("/auth/dropbox/wait", func(r *http.Request) (any, error) {
+		ctx, cancel := context.WithTimeout(r.Context(), 10*time.Minute)
+		defer cancel()
+		tok, acct, err := e.waitDropboxSignIn(ctx)
+		return m{"token": tok, "account": acct}, err
+	})
 	post("/session", func(r *http.Request) (any, error) {
 		var in struct {
 			Token    string
@@ -86,21 +117,28 @@ func (e *Engine) Handler(shutdown func()) http.Handler {
 		if err := decode(r, &in); err != nil {
 			return nil, err
 		}
-		if in.Provider == "cloudflare" {
-			acct, err := e.openR2Session(r.Context(), in.Token)
-			return m{"account": acct}, err
+		var acct *cloud.Account
+		var err error
+		switch storage.Provider(in.Provider) {
+		case storage.Cloudflare:
+			acct, err = e.openR2Session(r.Context(), in.Token)
+		case storage.Backblaze:
+			acct, err = e.openB2Session(r.Context(), in.Token)
+		case storage.Dropbox:
+			acct, err = e.openDropboxSession(r.Context(), in.Token)
+		default:
+			acct, err = e.OpenSession(r.Context(), in.Token)
 		}
-		acct, err := e.OpenSession(r.Context(), in.Token)
 		return m{"account": acct}, err
 	})
 	get("/session/token", func(r *http.Request) (any, error) {
 		e.mu.Lock()
 		defer e.mu.Unlock()
-		provider := "google"
-		if e.backend != nil && e.backend.R2 != nil {
-			provider = "cloudflare"
+		provider := storage.Google
+		if e.backend != nil {
+			provider = e.backend.Provider()
 		}
-		return m{"token": e.token, "tokenGen": e.tokenGen, "provider": provider}, nil
+		return m{"token": e.token, "tokenGen": e.tokenGen, "provider": string(provider)}, nil
 	})
 	post("/signout", func(r *http.Request) (any, error) { return m{}, e.SignOut() })
 

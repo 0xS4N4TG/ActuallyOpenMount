@@ -182,6 +182,18 @@ type Tracker interface {
 	DirMoved(src, dst string)
 	Removed(remote string)
 	Purged(dir string)
+	// Restored is called when a file comes back from Recently Deleted.
+	// from is the key the delete kept it under (a Moved and a Removed
+	// to that key came first), to is the path it returns to, and header
+	// is the first HeaderSize bytes of the file as it is now. An error
+	// means the file isn't the one that was deleted.
+	Restored(from, to string, header []byte, size int64) error
+	// CheckTrashed checks a file in Recently Deleted against the signed
+	// list (the same check as Restored) without changing anything.
+	CheckTrashed(from string, header []byte, size int64) error
+	// Discarded is called when a deleted file or folder kept under the
+	// key dir is removed for good: it can't be restored any more.
+	Discarded(dir string)
 	// CheckOpen is called with the first HeaderSize bytes of a download
 	// and the file's size in Drive. An error stops the download.
 	CheckOpen(ctx context.Context, remote string, header []byte, size int64) error
