@@ -3,7 +3,11 @@
 # the feed every installed Lockling checks once a day. Run it after
 # scripts/build-app.sh and before deploying the site:
 #
-#   SPARKLE_BIN=/path/to/Sparkle/bin scripts/publish-appcast.sh "Release notes, one line per change"
+#   SPARKLE_BIN=/path/to/Sparkle/bin scripts/publish-appcast.sh
+#
+# The release notes come from site/src/changelog.json, the same file the
+# site's /changelog page shows, so add the new version's entry there first.
+# (Passing notes as an argument, one line per change, still overrides it.)
 #
 # The DMG must be attached to the GitHub release tagged v<version>; the feed
 # points at that exact file, not "latest", so a check can't race a release.
@@ -15,7 +19,7 @@ ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 APP="$ROOT/build/Lockling.app"
 DMG="$ROOT/build/Lockling.dmg"
 FEED="$ROOT/site/public/appcast.xml"
-NOTES="${1:?usage: scripts/publish-appcast.sh \"release notes\"}"
+CHANGELOG="$ROOT/site/src/changelog.json"
 BIN="${SPARKLE_BIN:?set SPARKLE_BIN to the bin folder of a Sparkle release}"
 
 [[ -f "$DMG" && -d "$APP" ]] || { echo "error: build the app first (scripts/build-app.sh)." >&2; exit 1; }
@@ -23,6 +27,24 @@ VERSION="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleShortVersionString' "$APP/
 BUILD="$(/usr/libexec/PlistBuddy -c 'Print :CFBundleVersion' "$APP/Contents/Info.plist")"
 KEY="$(/usr/libexec/PlistBuddy -c 'Print :SUPublicEDKey' "$APP/Contents/Info.plist" 2>/dev/null || true)"
 [[ -n "$KEY" ]] || { echo "error: this build has no SUPublicEDKey; add config/sparkle-public-key and rebuild." >&2; exit 1; }
+
+# Notes: the argument if given, else this version's entry in the changelog.
+if [[ $# -gt 0 ]]; then
+  NOTES="$1"
+else
+  NOTES="$(python3 -I - "$CHANGELOG" "$VERSION" <<'PY'
+import json, sys
+entries = json.load(open(sys.argv[1]))
+match = [e for e in entries if e.get("version") == sys.argv[2]]
+if not match:
+    sys.exit(f"error: no {sys.argv[2]} entry in site/src/changelog.json; add it first.")
+if entries[0].get("version") != sys.argv[2]:
+    sys.exit(f"error: {sys.argv[2]} must be the first (newest) entry in site/src/changelog.json.")
+print("\n".join(c["text"] for c in match[0]["changes"]))
+PY
+)"
+fi
+[[ -n "$NOTES" ]] || { echo "error: no release notes." >&2; exit 1; }
 
 # The Keychain key must be the one the app trusts, or every update is rejected.
 KEYCHAIN_PUB="$("$BIN/generate_keys" --account lockling -p 2>/dev/null | tr -d '[:space:]')"

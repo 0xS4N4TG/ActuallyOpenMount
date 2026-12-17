@@ -400,7 +400,7 @@ footer.closing.slim{padding-top:24px;border-top:1px solid var(--p-line)}
 .toc ol{list-style:none;margin:0;padding:0;display:grid;gap:2px}
 .toc a{display:flex;gap:10px;align-items:baseline;padding:8px 10px;min-height:40px;border-radius:10px;text-decoration:none;color:var(--p-muted);font-size:15px;transition:background-color .15s,color .15s}
 .toc a:hover{background:#fff;color:var(--p-ink)}
-.toc a span{font:400 12px var(--font-mono);color:var(--p-muted)}
+.toc a span{flex:none;font:400 12px var(--font-mono);color:var(--p-muted)}
 .prose{max-width:46rem}
 .prose>p:first-child{font-size:19px;color:var(--p-muted)}
 .prose section{scroll-margin-top:92px;margin-top:clamp(36px,5vw,56px)}
@@ -508,3 +508,20 @@ footer.closing.slim{padding-top:24px;border-top:1px solid var(--p-line)}
 .plist li.lack{color:var(--p-muted)}
 .plist li.lack svg{color:#8a8a8a}
 #clouds{padding-top:clamp(16px,3vw,40px)}
+
+/* changelog page */
+.changelog section{padding-bottom:clamp(28px,4vw,40px);border-bottom:1px solid var(--p-line)}
+.changelog section:last-child{border-bottom:0}
+.changelog section:first-child{margin-top:0}
+.relhead{display:flex;flex-wrap:wrap;align-items:baseline;gap:10px 14px}
+.relhead h2{margin:0;font-variant-numeric:tabular-nums}
+.relhead time{margin-left:auto;color:var(--p-muted);font-size:14.5px}
+.relsum{font-size:18px;color:var(--p-ink)!important;margin:8px 0 18px!important}
+.changelog .rellist{list-style:none;margin:0;padding:0;display:grid;gap:12px}
+.rellist li{display:grid;grid-template-columns:76px minmax(0,1fr);gap:12px;align-items:baseline}
+@media(max-width:520px){.rellist li{display:block}.rellist .reltag{display:inline-block;margin-right:8px;vertical-align:1px}}
+.reltag{justify-self:start;font-size:12px;font-weight:500;line-height:1;padding:5px 9px;border-radius:999px;border:1px solid var(--p-line);color:var(--p-muted);white-space:nowrap}
+.reltag.new{color:var(--p-green);border-color:currentColor}
+.reltag.fixed{color:#b45309;border-color:currentColor}
+.reltag.latest{align-self:center;color:#fff;background:var(--p-ink);border-color:var(--p-ink)}
+.reldl{margin:18px 0 0!important;font-size:14.5px}

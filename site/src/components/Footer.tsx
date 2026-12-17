@@ -34,6 +34,7 @@ export function FooterLinks() {
           <h4>Project</h4>
           <ul>
             <li><a href={LINKS.repo}>GitHub</a></li>
+            <li><a href="/changelog">Changelog</a></li>
             <li><a href={LINKS.releases}>Releases</a></li>
             <li><a href="/privacy">Privacy policy</a></li>
             <li><a href={LINKS.author}>@0xS4N4TG on X</a></li>

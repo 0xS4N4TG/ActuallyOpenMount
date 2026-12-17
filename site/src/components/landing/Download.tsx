@@ -2,6 +2,9 @@ import { APP_BUNDLE, BRAND, LINKS, REQUIREMENTS } from "@/brand";
 import { Ico } from "../Icons";
 import { Logo } from "../Logo";
 import { CopyCommand } from "./CopyCommand";
+import changelog from "@/changelog.json";
+
+const LATEST = changelog[0];
 
 export function Download() {
   return (
@@ -21,6 +24,7 @@ export function Download() {
             <div className="big" style={{ fontSize: 44 }}>{BRAND.name}</div>
             <p>Free and open source for Mac.</p>
             <dl>
+              <div><dt>Latest version</dt><dd><a href="/changelog">{LATEST.version}, what&apos;s new</a></dd></div>
               <div><dt>Requires</dt><dd>{REQUIREMENTS}</dd></div>
               <div><dt>Looks best on</dt><dd>macOS 26</dd></div>
               <div><dt>License</dt><dd>GPL-3.0</dd></div>
