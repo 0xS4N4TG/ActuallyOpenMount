@@ -104,6 +104,11 @@ func (m *markerFs) Copy(ctx context.Context, src fs.Object, remote string) (fs.O
 	return m.Fs.Features().Copy(ctx, src, remote)
 }
 
+// Move moves on the server side.
+func (m *markerFs) Move(ctx context.Context, src fs.Object, remote string) (fs.Object, error) {
+	return m.Fs.Features().Move(ctx, src, remote)
+}
+
 // Purge deletes a folder with everything in it (markers too).
 func (m *markerFs) Purge(ctx context.Context, dir string) error {
 	return m.Fs.Features().Purge(ctx, dir)
@@ -116,6 +121,7 @@ func (m *markerFs) CleanUp(ctx context.Context) error {
 
 var (
 	_ fs.Copier     = (*markerFs)(nil)
+	_ fs.Mover      = (*markerFs)(nil)
 	_ fs.Purger     = (*markerFs)(nil)
 	_ fs.CleanUpper = (*markerFs)(nil)
 )

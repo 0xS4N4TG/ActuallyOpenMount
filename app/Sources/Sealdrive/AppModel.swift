@@ -68,7 +68,8 @@ final class AppModel: ObservableObject {
     /// Features a provider has beyond plain storage. Keep this table in step
     /// with Provider.Capabilities in engine/internal/storage/provider.go.
     struct ProviderCapabilities: Equatable {
-        /// Deleted items wait in a bin and can be restored. Without it, deletes are permanent.
+        /// Deleted items wait in a bin for 30 days and can be restored. Google Drive has its own bin;
+        /// the other providers keep one inside the person's own bucket or folder.
         var recentlyDeleted: Bool
         /// Earlier versions of a file can be listed and restored.
         var versions: Bool
@@ -76,7 +77,8 @@ final class AppModel: ObservableObject {
         var shareLinks: Bool
 
         static let all = ProviderCapabilities(recentlyDeleted: true, versions: true, shareLinks: true)
-        static let none = ProviderCapabilities(recentlyDeleted: false, versions: false, shareLinks: false)
+        /// Recently Deleted only (R2, B2 and Dropbox).
+        static let binOnly = ProviderCapabilities(recentlyDeleted: true, versions: false, shareLinks: false)
     }
 
     enum StorageProvider: String, CaseIterable {
@@ -100,8 +102,8 @@ final class AppModel: ObservableObject {
             }
         }
 
-        /// Recently Deleted, Versions and share links use Google Drive features.
-        var capabilities: ProviderCapabilities { self == .google ? .all : .none }
+        /// Versions and share links use Google Drive features. Recently Deleted works everywhere.
+        var capabilities: ProviderCapabilities { self == .google ? .all : .binOnly }
     }
 
     static let shared = AppModel()

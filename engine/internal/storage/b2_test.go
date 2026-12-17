@@ -134,7 +134,8 @@ func TestB2RenameAndDelete(t *testing.T) {
 		t.Fatalf("rename left %d files in B2, want %d", n, before)
 	}
 
-	// Delete removes the file for good: no hidden version stays behind.
+	// Delete moves the file out of the drive into Recently Deleted: no
+	// hidden version stays behind.
 	if err := s.VFS.Remove("b.txt"); err != nil {
 		t.Fatal(err)
 	}
@@ -142,6 +143,9 @@ func TestB2RenameAndDelete(t *testing.T) {
 	for name, n := range srv.Versions() {
 		if strings.HasPrefix(name, "Sealdrive/data/") {
 			t.Errorf("%s still has %d versions after delete", name, n)
+		}
+		if strings.HasPrefix(name, "Sealdrive/trash/") && n != 1 {
+			t.Errorf("%s has %d versions", name, n)
 		}
 	}
 	if srv.Calls["hide"] != 0 {

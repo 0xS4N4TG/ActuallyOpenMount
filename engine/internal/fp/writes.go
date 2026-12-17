@@ -42,6 +42,13 @@ type BinReader interface {
 	OpenBin(ctx context.Context, driveID string) (io.ReadCloser, error)
 }
 
+// BinPlacer is an optional Bin that says where Restore put an item, for
+// bins that keep no object IDs (R2, B2, Dropbox). Without it the item
+// comes back wherever the next listing finds it.
+type BinPlacer interface {
+	RestoredPath(driveID string) (string, bool)
+}
+
 // BinEntry is one item in the Drive bin.
 type BinEntry struct {
 	DriveID string
@@ -49,14 +56,21 @@ type BinEntry struct {
 	Dir     bool
 	Size    int64
 	Trashed time.Time
+	// Origin is the path the item had before it was deleted, when the bin
+	// knows it. It matches a deleted item to the record the item had
+	// while the bin had no ID for it yet.
+	Origin string
 }
 
 // Options are the parts of a Tree that come from the engine.
 type Options struct {
-	Bin      Bin                 // nil: no bin (local test backend)
-	Room     func(n int64) error // nil: no quota check
-	HostName string              // for conflicted copies
-	Now      func() time.Time
+	Bin Bin // nil: no bin (local test backend)
+	// SyncBinAfterTrash lists the bin again after items were deleted: for
+	// a bin whose IDs are made by the delete itself, not known before.
+	SyncBinAfterTrash bool
+	Room              func(n int64) error // nil: no quota check
+	HostName          string              // for conflicted copies
+	Now               func() time.Time
 }
 
 // SetOptions sets what the engine provides.
@@ -706,6 +720,9 @@ func (t *Tree) TrashMany(ctx context.Context, ids []string) map[string]error {
 		}(j)
 	}
 	wg.Wait()
+	if t.opt.Bin != nil && t.opt.SyncBinAfterTrash && len(jobs) > 0 {
+		_ = t.SyncBin(ctx)
+	}
 	return errs
 }
 
@@ -759,7 +776,7 @@ func toBin(tx *bolt.Tx, r *Record, when time.Time) error {
 	if err := unlink(tx, r); err != nil {
 		return err
 	}
-	r.Parent, r.Path, r.Trashed = TrashID, "", when
+	r.Parent, r.Origin, r.Path, r.Trashed = TrashID, r.Path, "", when
 	if err := putRecord(tx, r, ""); err != nil {
 		return err
 	}
@@ -825,6 +842,13 @@ func (t *Tree) restore(ctx context.Context, cur *Record, parent, name string) (*
 	if err := t.opt.Bin.Restore(ctx, cur.DriveID); err != nil {
 		return nil, err
 	}
+	// A bin with no object IDs can't match the record to the restored
+	// item by ID, so the record is put where the item went.
+	if bp, ok := t.opt.Bin.(BinPlacer); ok {
+		if p, ok := bp.RestoredPath(cur.DriveID); ok {
+			t.placeRestored(cur, p)
+		}
+	}
 	// Drive puts it back where it was. List the whole drive so the
 	// record moves there with its ID (matched by Drive ID).
 	if root, err := t.V.Root(); err == nil {
@@ -847,6 +871,52 @@ func (t *Tree) restore(ctx context.Context, cur *Record, parent, name string) (*
 	return r, nil
 }
 
+// placeRestored moves the bin record cur to path p, where its item has just
+// been put back, so it keeps its ID. The next listing fills in the rest.
+func (t *Tree) placeRestored(cur *Record, p string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	parent, err := t.S.ByPath(parentPath(p))
+	if p == "" || err != nil {
+		return
+	}
+	parentID := parent.ID
+	t.unbury(p)
+	t.unbury(cur.Origin)
+	_ = t.S.db.Update(func(tx *bolt.Tx) error {
+		if id := tx.Bucket(bPaths).Get([]byte(p)); id != nil {
+			return nil // something is already there; the listing sorts it out
+		}
+		r, err := getRecord(tx, cur.ID)
+		if err != nil || r.Parent != TrashID {
+			return nil
+		}
+		if err := unlink(tx, r); err != nil {
+			return err
+		}
+		if r.DriveID != "" {
+			if id := tx.Bucket(bDrive).Get([]byte(r.DriveID)); string(id) == r.ID {
+				if err := tx.Bucket(bDrive).Delete([]byte(r.DriveID)); err != nil {
+					return err
+				}
+			}
+		}
+		r.Parent, r.Name, r.Path, r.DriveID, r.Origin, r.Trashed = parentID, path.Base(p), p, "", "", time.Time{}
+		if err := putRecord(tx, r, ""); err != nil {
+			return err
+		}
+		return journal(tx, r.ID, false)
+	})
+}
+
+func parentPath(p string) string {
+	d := path.Dir(p)
+	if d == "." || d == "/" {
+		return ""
+	}
+	return d
+}
+
 // SyncBin brings the bin's items in step with the Drive bin.
 func (t *Tree) SyncBin(ctx context.Context) error {
 	if t.opt.Bin == nil {
@@ -861,6 +931,19 @@ func (t *Tree) SyncBin(ctx context.Context) error {
 	now := t.now()
 	return t.S.db.Update(func(tx *bolt.Tx) error {
 		keep := map[string]bool{}
+		// Items this Mac sent to the bin have a record from before the
+		// bin knew their ID; they are matched to the bin's entries by
+		// the path they had.
+		inBin := map[string]bool{}
+		for _, e := range entries {
+			inBin[e.DriveID] = true
+		}
+		unbound := map[string][]string{}
+		for _, id := range childIDs(tx, TrashID) {
+			if r, err := getRecord(tx, id); err == nil && r.Origin != "" && !inBin[r.DriveID] {
+				unbound[r.Origin] = append(unbound[r.Origin], id)
+			}
+		}
 		for _, e := range entries {
 			if e.DriveID == "" {
 				continue
@@ -899,11 +982,41 @@ func (t *Tree) SyncBin(ctx context.Context) error {
 					continue
 				}
 			}
+			if ids := unbound[e.Origin]; e.Origin != "" && len(ids) > 0 {
+				unbound[e.Origin] = ids[1:]
+				if r, err := getRecord(tx, ids[0]); err == nil {
+					if err := unlink(tx, r); err != nil {
+						return err
+					}
+					if r.DriveID != "" {
+						if id := tx.Bucket(bDrive).Get([]byte(r.DriveID)); string(id) == r.ID {
+							if err := tx.Bucket(bDrive).Delete([]byte(r.DriveID)); err != nil {
+								return err
+							}
+						}
+					}
+					if !known {
+						e.Trashed = r.Trashed
+						if e.Trashed.IsZero() {
+							e.Trashed = now
+						}
+					}
+					r.DriveID, r.Name, r.Dir, r.Size, r.Trashed, r.ModTime = e.DriveID, e.Name, e.Dir, e.Size, e.Trashed, e.Trashed
+					if err := putRecord(tx, r, ""); err != nil {
+						return err
+					}
+					if err := journal(tx, r.ID, false); err != nil {
+						return err
+					}
+					keep[r.ID] = true
+					continue
+				}
+			}
 			if !known {
 				e.Trashed = now
 			}
 			r := &Record{ID: newID(), Parent: TrashID, Name: e.Name, Dir: e.Dir, Size: e.Size, ModTime: e.Trashed,
-				DriveID: e.DriveID, Gen: 1, Trashed: e.Trashed}
+				DriveID: e.DriveID, Gen: 1, Trashed: e.Trashed, Origin: e.Origin}
 			if err := putRecord(tx, r, ""); err != nil {
 				return err
 			}

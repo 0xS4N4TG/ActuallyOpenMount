@@ -74,6 +74,11 @@ type Engine struct {
 	// trashIDs are the IDs the last Recently Deleted listing showed;
 	// restore and delete-forever only accept those.
 	trashIDs map[string]bool
+	// restoredTo is where Recently Deleted items went when restored, by
+	// ID (stores that keep their own bin), for Finder's Put Back.
+	restoredTo map[string]string
+	// trashNow is the clock Recently Deleted uses; tests replace it.
+	trashNow func() time.Time
 
 	idxMu     sync.Mutex
 	idx       []SearchHit
@@ -726,6 +731,12 @@ func (e *Engine) Connect(ctx context.Context, o ConnectOptions) error {
 	e.stack, e.lastErr = st, ""
 	e.man, e.checkState, e.checkErr = man, "checking", ""
 	e.mu.Unlock()
+	if st.Trash != nil {
+		st.Trash.SetBusy(func(p string) (bool, bool) {
+			n, err := st.VFS.Stat(p)
+			return err == nil, err == nil && n.IsDir()
+		})
+	}
 	man.Run()
 	go e.checkIntegrity(man, st)
 	if err := e.startFP(vf, st); err != nil {
@@ -1325,7 +1336,9 @@ type DeletedItem struct {
 	IsDir     bool      `json:"isDir"`
 	Size      int64     `json:"size"`
 	DeletedAt time.Time `json:"deletedAt"`
-	ExpiresAt time.Time `json:"expiresAt"` // Google empties its trash after 30 days
+	ExpiresAt time.Time `json:"expiresAt"` // the bin is emptied 30 days after a delete
+	// origin is the path the item had in the drive (not sent to the app).
+	origin string
 }
 
 // Trash lists Recently Deleted, newest first.
@@ -1337,6 +1350,9 @@ func (e *Engine) Trash(ctx context.Context) ([]DeletedItem, error) {
 	st, err := e.stackOrErr()
 	if err != nil {
 		return nil, err
+	}
+	if st.Trash != nil {
+		return e.appTrash(ctx, st)
 	}
 	items, err := ops.ListTrash(ctx)
 	if err != nil {
@@ -1389,6 +1405,38 @@ func (e *Engine) Trash(ctx context.Context) ([]DeletedItem, error) {
 	return out, nil
 }
 
+// appTrash lists Recently Deleted for storage that keeps it in the
+// person's own folder (R2, B2, Dropbox), newest first.
+func (e *Engine) appTrash(ctx context.Context, st *storage.Stack) ([]DeletedItem, error) {
+	items, err := st.Trash.List(ctx)
+	if err != nil {
+		return nil, err
+	}
+	out := []DeletedItem{}
+	for _, it := range items {
+		plain, err := st.Trash.PlainPath(it)
+		if err != nil {
+			continue // not one of ours, or a different key
+		}
+		size := it.Size
+		if !it.Dir {
+			if d, err := st.Cipher.DecryptedSize(it.Size); err == nil {
+				size = d
+			}
+		}
+		out = append(out, DeletedItem{ID: it.ID, Name: path.Base(plain), IsDir: it.Dir, Size: size,
+			DeletedAt: it.DeletedAt, ExpiresAt: it.DeletedAt.Add(storage.TrashRetention), origin: plain})
+	}
+	ids := make(map[string]bool, len(out))
+	for _, it := range out {
+		ids[it.ID] = true
+	}
+	e.mu.Lock()
+	e.trashIDs = ids
+	e.mu.Unlock()
+	return out, nil
+}
+
 func (e *Engine) listedInTrash(id string) error {
 	e.mu.Lock()
 	defer e.mu.Unlock()
@@ -1406,6 +1454,17 @@ func (e *Engine) setErr(err error) {
 
 // RestoreDeleted puts an item back where it was.
 func (e *Engine) RestoreDeleted(ctx context.Context, id string) error {
+	if err := e.restoreDeleted(ctx, id); err != nil {
+		return err
+	}
+	e.fpSyncBin()
+	e.fpResyncAll()
+	return nil
+}
+
+// restoreDeleted does the restore and leaves the item store alone. Finder's
+// Put Back brings the item store up to date itself, in its own order.
+func (e *Engine) restoreDeleted(ctx context.Context, id string) error {
 	_, ops, _, err := e.session()
 	if err != nil {
 		return err
@@ -1413,15 +1472,28 @@ func (e *Engine) RestoreDeleted(ctx context.Context, id string) error {
 	if err := e.listedInTrash(id); err != nil {
 		return err
 	}
-	if err := ops.Restore(ctx, id); err != nil {
+	if st, err := e.stackOrErr(); err == nil && st.Trash != nil {
+		p, err := st.Trash.Restore(ctx, id)
+		if err != nil {
+			return err
+		}
+		e.mu.Lock()
+		if e.restoredTo == nil {
+			e.restoredTo = map[string]string{}
+		}
+		e.restoredTo[id] = p
+		delete(e.trashIDs, id)
+		e.mu.Unlock()
+		if t, err := e.fpTreeOrErr(); err == nil {
+			t.Unbury(p) // a delete a moment ago still hides the path
+		}
+	} else if err := ops.Restore(ctx, id); err != nil {
 		return err
 	}
 	if st, err := e.stackOrErr(); err == nil {
 		st.VFS.FlushDirCache()
 	}
 	e.invalidateIndex()
-	e.fpSyncBin()
-	e.fpResyncAll()
 	return nil
 }
 
@@ -1434,7 +1506,11 @@ func (e *Engine) DeleteForever(ctx context.Context, id string) error {
 	if err := e.listedInTrash(id); err != nil {
 		return err
 	}
-	if err := ops.DeleteForever(ctx, id); err != nil {
+	if st, err := e.stackOrErr(); err == nil && st.Trash != nil {
+		if err := st.Trash.DeleteForever(ctx, id); err != nil {
+			return err
+		}
+	} else if err := ops.DeleteForever(ctx, id); err != nil {
 		return err
 	}
 	e.mu.Lock()

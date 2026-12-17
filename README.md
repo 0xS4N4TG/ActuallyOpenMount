@@ -8,7 +8,7 @@ An encrypted drive in Finder, stored in your own Google Drive, Dropbox, Backblaz
 - Files take no space until opened, and big files stream.
 - Share a file or folder with an expiring link on Google Drive.
 - Open your vault on another Mac with your password. Quick search is available with ⌃⌥O.
-- Google Drive supports Recently Deleted and older versions. Dropbox, Backblaze B2 and Cloudflare R2 delete for good.
+- Every provider has Recently Deleted: deleted files wait 30 days, kept in your own Drive, Dropbox, B2 or R2 storage. Older versions are Google Drive only.
 
 ## Install
 

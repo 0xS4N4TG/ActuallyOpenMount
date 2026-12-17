@@ -691,6 +691,30 @@ func (m *Manifest) Purged(dir string) {
 	}
 }
 
+// Restored records a file coming back from Recently Deleted. The delete
+// kept its entry under the key from (see Moved and Removed); the file has
+// to be the one that entry describes.
+func (m *Manifest) Restored(from, to string, header []byte, size int64) error {
+	n, ok := nonceOf(header)
+	if !ok {
+		return ErrChanged
+	}
+	m.mu.Lock()
+	defer m.mu.Unlock()
+	e, have := m.entries[from]
+	switch {
+	case have && (e.Nonce == n || e.Prev != "" && e.Prev == n):
+		if e.Size >= 0 && size >= 0 && e.Size != size {
+			return ErrChanged
+		}
+	case have || m.complete:
+		// Not the file that was deleted, or one the list never knew.
+		return ErrChanged
+	}
+	m.set(map[string]Entry{to: {Nonce: n, Size: size}})
+	return nil
+}
+
 // CheckOpen checks a download's header against the manifest.
 func (m *Manifest) CheckOpen(ctx context.Context, remote string, header []byte, size int64) error {
 	n, ok := nonceOf(header)

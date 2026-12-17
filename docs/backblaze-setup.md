@@ -50,10 +50,13 @@ B2 never overwrites: replacing a file stores a new version and keeps the old
 one, and "deleting" normally only hides a file. Both keep costing storage.
 Lockling handles this like so:
 
-- **Deletes are permanent.** Lockling deletes the file's version for good
-  (rclone's `hard_delete`), so no hidden copy stays behind and the space is
-  freed. There is no Recently Deleted, no file versions and no share links
-  for B2, and Lockling can't bring a deleted file back.
+- **Recently Deleted.** A deleted file moves to `Sealdrive/trash/` in the
+  same bucket and stays there, encrypted, for 30 days. You can restore it in
+  the app or from Finder's Trash, and Lockling removes it for good after 30
+  days (or when you choose Delete Now). While it is there it counts toward
+  your bucket's storage. Lockling asks B2 for real deletes (rclone's
+  `hard_delete`), not hidden versions, so the only copy of a deleted file is
+  the one in `trash/`. There are no file versions and no share links for B2.
 - **Replaced files.** When a file changes, B2 keeps the earlier version.
   Lockling deletes those older versions (and any unfinished uploads) once each
   time it starts, and right after you change your password so an old sealed

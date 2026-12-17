@@ -43,6 +43,7 @@ import (
 const (
 	baseName  = "sdbase"
 	dataName  = "sddata"
+	trashName = "sdtrash"
 	cryptName = "sealdrive"
 	// DataFolder is where encrypted files live, inside the top folder.
 	DataFolder = "data"
@@ -226,9 +227,19 @@ func (b *Backend) B2BucketNames(ctx context.Context) ([]string, error) {
 	return names, nil
 }
 
-// newB2Fs opens a folder in the B2 bucket. rclone's b2 backend takes the
-// bucket as the first part of the path.
+// newB2Fs opens a folder in the B2 bucket with the empty folders Finder
+// needs.
 func (b *Backend) newB2Fs(ctx context.Context, name, root string) (fs.Fs, error) {
+	f, err := b.newB2Raw(ctx, name, root)
+	if err != nil {
+		return nil, err
+	}
+	return newMarkerFs(ctx, f), nil
+}
+
+// newB2Raw opens a folder in the B2 bucket. rclone's b2 backend takes the
+// bucket as the first part of the path.
+func (b *Backend) newB2Raw(ctx context.Context, name, root string) (fs.Fs, error) {
 	if b.B2KeyID == "" || b.B2Key == "" {
 		return nil, errors.New("not signed in to Backblaze")
 	}
@@ -250,7 +261,7 @@ func (b *Backend) newB2Fs(ctx context.Context, name, root string) (fs.Fs, error)
 		}
 		return nil, err
 	}
-	return newMarkerFs(ctx, f), nil
+	return f, nil
 }
 
 // TidyB2 deletes the older versions B2 keeps of files that were replaced,
@@ -316,6 +327,51 @@ func (l *localPurge) Purge(ctx context.Context, dir string) error {
 		return fs.ErrorDirNotFound
 	}
 	return os.RemoveAll(p)
+}
+
+// AppTrash reports whether deleted files go to a Recently Deleted folder
+// inside the person's own storage (see trash.go), because the provider has
+// no bin of its own.
+func (b *Backend) AppTrash() bool {
+	return !b.IsLocal() && b.Provider() != Google && b.Provider().Capabilities().RecentlyDeleted
+}
+
+// newRawFs opens a folder of an R2, B2 or Dropbox store as the backend
+// itself shows it, with nothing wrapped around it.
+func (b *Backend) newRawFs(ctx context.Context, name, root string) (fs.Fs, error) {
+	switch {
+	case b.R2 != nil:
+		return b.R2.Fs(name, root), nil
+	case b.B2Bucket != "":
+		return b.newB2Raw(ctx, name, root)
+	case b.DropboxAppKey != "":
+		return b.newDropboxFs(ctx, name, root)
+	}
+	return nil, errors.New("this storage has no Recently Deleted folder")
+}
+
+// newDataFs opens the data folder. With Recently Deleted kept in the
+// store itself, deletes in it move files to the trash folder instead of
+// removing them.
+func (b *Backend) newDataFs(ctx context.Context, dataRoot string) (fs.Fs, *trashStore, error) {
+	if !b.AppTrash() {
+		f, err := b.newFs(ctx, dataName, dataRoot)
+		return f, nil, err
+	}
+	data, err := b.newRawFs(ctx, dataName, dataRoot)
+	if err != nil {
+		return nil, nil, err
+	}
+	top, err := b.newRawFs(ctx, trashName, b.top())
+	if err != nil {
+		return nil, nil, err
+	}
+	store := newTrashStore(data, top, b.Provider() != Dropbox)
+	var f fs.Fs = newTrashFs(ctx, store)
+	if b.Provider() == Backblaze {
+		f = newMarkerFs(ctx, f)
+	}
+	return f, store, nil
 }
 
 // AppData opens Sealdrive's hidden app folder in Drive (Drive's
@@ -473,6 +529,9 @@ type Options struct {
 
 // Stack is an opened, decrypted view of the drive.
 type Stack struct {
+	// Trash is Recently Deleted for stores with no bin of their own
+	// (R2, B2, Dropbox); nil for Google Drive, which has one.
+	Trash     *Trash
 	Crypt     fs.Fs
 	Cipher    *crypt.Cipher
 	Gate      *gate.Fs
@@ -491,13 +550,16 @@ func Open(ctx context.Context, b *Backend, master vault.MasterKey, ctl *gate.Con
 		}
 	}
 	dataRoot := b.top() + "/" + DataFolder
-	data, err := b.newFs(ctx, dataName, dataRoot)
+	data, trashed, err := b.newDataFs(ctx, dataRoot)
 	if err != nil {
 		return nil, fmt.Errorf("open drive: %w", err)
 	}
 	g := gate.Wrap(ctx, data, ctl)
 	if opt.Tracker != nil {
 		g.SetTracker(opt.Tracker)
+		if trashed != nil {
+			trashed.setTracker(opt.Tracker)
+		}
 	}
 	remote := dataName + ":" + dataRoot
 	if b.IsLocal() {
@@ -565,7 +627,11 @@ func Open(ctx context.Context, b *Backend, master vault.MasterKey, ctl *gate.Con
 	v := vfs.New(ctx, cf, &vopt)
 
 	root := filepath.Join(config.GetCacheDir(), "vfs", filepath.FromSlash(encoder.OS.FromStandardPath(cryptName)))
-	return &Stack{Crypt: cf, Cipher: cipher, Gate: g, VFS: v, cacheRoot: root}, nil
+	st := &Stack{Crypt: cf, Cipher: cipher, Gate: g, VFS: v, cacheRoot: root}
+	if trashed != nil {
+		st.Trash = &Trash{s: trashed, cipher: cipher}
+	}
+	return st, nil
 }
 
 // CachedBytes reports how many bytes of a file (path inside the drive)

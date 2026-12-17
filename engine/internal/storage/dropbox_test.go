@@ -151,8 +151,9 @@ func TestDropboxRenameDeleteAndPurge(t *testing.T) {
 	if err := purge(context.Background(), "Papers"); err != nil {
 		t.Fatal(err)
 	}
-	if got := d.srv.Files(); len(got) != 0 {
-		t.Fatalf("files left after purge: %v", got)
+	// The folder's files left the drive; they wait in Recently Deleted.
+	if got := inData(d.srv.Files()); len(got) != 0 {
+		t.Fatalf("files left in the drive after purge: %v", got)
 	}
 
 	// And a single file.
@@ -164,9 +165,20 @@ func TestDropboxRenameDeleteAndPurge(t *testing.T) {
 		t.Fatal(err)
 	}
 	waitUploads(t, s)
-	if got := d.srv.Files(); len(got) != 0 {
-		t.Fatalf("files left after delete: %v", got)
+	if got := inData(d.srv.Files()); len(got) != 0 {
+		t.Fatalf("files left in the drive after delete: %v", got)
 	}
+}
+
+// inData keeps the paths in the drive's data folder.
+func inData(paths []string) []string {
+	var out []string
+	for _, p := range paths {
+		if strings.HasPrefix(p, "/Sealdrive/data/") {
+			out = append(out, p)
+		}
+	}
+	return out
 }
 
 func TestDropboxTokenRefreshIsSaved(t *testing.T) {

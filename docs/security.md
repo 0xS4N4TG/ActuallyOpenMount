@@ -96,6 +96,13 @@ files** (the manifest) next to `vault.json`:
   index put back in Drive is refused, and the drive stays ejected.
 - Moves, renames, deletes and restores from Recently Deleted update the
   list. Two Macs writing at the same time merge their changes.
+- On Cloudflare R2, Backblaze B2 and Dropbox, Recently Deleted is a folder
+  (`Sealdrive/trash/`) in your own storage. A delete moves the encrypted
+  file there on the provider's side; nothing is decrypted or re-encrypted. A
+  small record next to it holds the time of the delete and the file's
+  encrypted path, never a plain name. The file keeps its place in the signed
+  list under a private key, so a file swapped in the trash folder is refused
+  when you restore it. Files stay for 30 days and count toward your storage.
 - After connecting, Lockling compares the list with what is in Drive and
   shows files that were changed, added or deleted outside Lockling in the
   Drive tab. **Trust Current Files…** starts a new list from what is there

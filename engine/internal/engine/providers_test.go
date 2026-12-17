@@ -196,7 +196,8 @@ func TestBackblazeEndToEnd(t *testing.T) {
 	})
 	waitIdle(t, c)
 
-	// Features that need Google: no share links, nothing in Recently Deleted.
+	// Share links need Google. Recently Deleted starts empty, and Finder is
+	// told items can go to the Trash.
 	if code, _, body := c.raw("POST", "/share", strings.NewReader(`{"path":"Projects/notes.txt"}`), nil); code != 400 || !strings.Contains(string(body), "Google Drive") {
 		t.Fatalf("share: %d %s", code, body)
 	}
@@ -204,9 +205,8 @@ func TestBackblazeEndToEnd(t *testing.T) {
 	if code := c.do("GET", "/trash", nil, &trash); code != 200 || len(trash) != 0 {
 		t.Fatalf("trash: %d %v", code, trash)
 	}
-	// Finder is told items can't be trashed.
 	var item struct{ NoTrash bool }
-	if code := c.do("GET", "/fp/lookup?path=Projects/notes.txt", nil, &item); code != 200 || !item.NoTrash {
+	if code := c.do("GET", "/fp/lookup?path=Projects/notes.txt", nil, &item); code != 200 || item.NoTrash {
 		t.Fatalf("noTrash: %d %+v", code, item)
 	}
 
@@ -222,7 +222,8 @@ func TestBackblazeEndToEnd(t *testing.T) {
 		t.Fatalf("an older copy of the key stayed in B2 (%d versions)", n)
 	}
 
-	// Delete is permanent: nothing hidden is left.
+	// A delete moves the file to Recently Deleted: nothing hidden is left
+	// in the drive.
 	if code := c.do("POST", "/files/delete", map[string]string{"path": "Projects/notes.txt"}, nil); code != 200 {
 		t.Fatalf("delete: %d", code)
 	}
@@ -349,7 +350,7 @@ func TestDropboxEndToEnd(t *testing.T) {
 		t.Fatalf("share: %d %s", code, body)
 	}
 	var item struct{ NoTrash bool }
-	if code := c.do("GET", "/fp/lookup?path=Projects/notes.txt", nil, &item); code != 200 || !item.NoTrash {
+	if code := c.do("GET", "/fp/lookup?path=Projects/notes.txt", nil, &item); code != 200 || item.NoTrash {
 		t.Fatalf("noTrash: %d %+v", code, item)
 	}
 	before := dataFiles()
@@ -384,8 +385,8 @@ func TestProviderCapabilities(t *testing.T) {
 		t.Fatalf("google: %+v", g)
 	}
 	for _, p := range []storage.Provider{storage.Cloudflare, storage.Backblaze, storage.Dropbox} {
-		if c := p.Capabilities(); c.RecentlyDeleted || c.Versions || c.ShareLinks {
-			t.Errorf("%s claims Google-only features: %+v", p, c)
+		if c := p.Capabilities(); !c.RecentlyDeleted || c.Versions || c.ShareLinks {
+			t.Errorf("%s should have Recently Deleted and nothing else: %+v", p, c)
 		}
 	}
 	for b, want := range map[*storage.Backend]storage.Provider{

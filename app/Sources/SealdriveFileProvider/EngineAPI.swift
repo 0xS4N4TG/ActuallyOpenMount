@@ -391,7 +391,7 @@ final class EngineAPI: @unchecked Sendable {
         return try await json("POST", "/fp/item", body: body)
     }
 
-    /// Moves an item to the Drive bin, or deletes it for good when it is
+    /// Moves an item to Recently Deleted, or deletes it for good when it is
     /// already there.
     func delete(id: String, base: String) async throws {
         struct Nothing: Decodable {}

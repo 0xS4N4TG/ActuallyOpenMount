@@ -17,10 +17,13 @@ opens or creates the vault there. It does not migrate any data.
 
 What works differently from Google Drive:
 
-- Deletes are permanent in Lockling. There is no Recently Deleted, no file
-  versions and no share links in the app. Dropbox keeps its own history for
-  a while (30 days or more, depending on the plan) and shows it under Deleted
-  files on dropbox.com. What you find there is still encrypted.
+- Deleted files go to Recently Deleted for 30 days, kept in
+  `Sealdrive/trash/` in your app folder, still encrypted. They count toward
+  your Dropbox space until they are restored or removed. Lockling does this
+  itself, so it works the same as on the other providers. There are no file
+  versions and no share links in the app. Dropbox also keeps its own history
+  for a while (30 days or more, depending on the plan) and shows it under
+  Deleted files on dropbox.com. What you find there is still encrypted.
 - Changing your password replaces `vault.json`. Dropbox keeps the older copy
   in that file's history for the same period, and Lockling can't remove it
   (Dropbox's API has no call to delete a version). The old password opens

@@ -5,6 +5,7 @@ import (
 	"encoding/json"
 	"errors"
 	"io"
+	"log"
 	"net/http"
 	"os"
 	"path"
@@ -52,6 +53,9 @@ func (e *Engine) startFP(vf *vault.File, st *storage.Stack) error {
 	e.mu.Unlock()
 	if supportsTrash {
 		opt.Bin = engineBin{e}
+		// A bin kept in the person's own storage makes its IDs when it
+		// is deleted into.
+		opt.SyncBinAfterTrash = st.Trash != nil
 	}
 	t.SetOptions(opt)
 	ctx, cancel := context.WithCancel(context.Background())
@@ -59,6 +63,7 @@ func (e *Engine) startFP(vf *vault.File, st *storage.Stack) error {
 	e.fpStore, e.fpTree, e.fpCancel = s, t, cancel
 	e.mu.Unlock()
 	go e.shareLoop(ctx.Done()) // remove expired share copies
+	go e.trashLoop(ctx, st)    // empty the bin after 30 days
 	go func() {
 		if err := t.SyncAll(ctx); err != nil && ctx.Err() == nil {
 			e.setErr(errors.New("couldn't list the drive: " + err.Error()))
@@ -185,7 +190,7 @@ func (b engineBin) Entries(ctx context.Context) ([]fp.BinEntry, error) {
 	}
 	out := make([]fp.BinEntry, 0, len(items))
 	for _, it := range items {
-		out = append(out, fp.BinEntry{DriveID: it.ID, Name: it.Name, Dir: it.IsDir, Size: it.Size, Trashed: it.DeletedAt})
+		out = append(out, fp.BinEntry{DriveID: it.ID, Name: it.Name, Dir: it.IsDir, Size: it.Size, Trashed: it.DeletedAt, Origin: it.origin})
 	}
 	return out, nil
 }
@@ -199,6 +204,13 @@ func (b engineBin) OpenBin(ctx context.Context, id string) (io.ReadCloser, error
 	_, ops, _, err := b.e.session()
 	if err != nil {
 		return nil, err
+	}
+	if st.Trash != nil {
+		rc, err := st.Trash.Open(ctx, id)
+		if err != nil {
+			return nil, err
+		}
+		return st.Cipher.DecryptData(rc)
 	}
 	rc, err := ops.Download(ctx, id)
 	if err != nil {
@@ -222,7 +234,15 @@ func (b engineBin) Restore(ctx context.Context, id string) error {
 	if err := b.known(ctx, id); err != nil {
 		return err
 	}
-	return b.e.RestoreDeleted(ctx, id)
+	return b.e.restoreDeleted(ctx, id)
+}
+
+// RestoredPath says where a restored item went (see fp.BinPlacer).
+func (b engineBin) RestoredPath(id string) (string, bool) {
+	b.e.mu.Lock()
+	defer b.e.mu.Unlock()
+	p, ok := b.e.restoredTo[id]
+	return p, ok
 }
 
 func (b engineBin) DeleteForever(ctx context.Context, id string) error {
@@ -299,4 +319,40 @@ func RemoveEndpoint(supportDir string, mine Endpoint) {
 		return
 	}
 	_ = os.Remove(p)
+}
+
+// trashEvery is how often Recently Deleted is checked for items older than
+// 30 days (and once when the drive connects). Tests shorten it.
+var trashEvery = 4 * time.Hour
+
+// trashLoop removes Recently Deleted items after 30 days, for storage that
+// keeps the bin itself (Google Drive empties its own).
+func (e *Engine) trashLoop(ctx context.Context, st *storage.Stack) {
+	if st.Trash == nil {
+		return
+	}
+	e.mu.Lock()
+	now := e.trashNow
+	e.mu.Unlock()
+	if now != nil {
+		st.Trash.SetClock(now)
+	}
+	tick := time.NewTicker(trashEvery)
+	defer tick.Stop()
+	for {
+		pctx, cancel := context.WithTimeout(ctx, 30*time.Minute)
+		n, err := st.Trash.PurgeExpired(pctx)
+		cancel()
+		if err != nil && ctx.Err() == nil {
+			log.Printf("recently deleted: couldn't remove old items: %v", err)
+		}
+		if n > 0 {
+			e.fpSyncBin()
+		}
+		select {
+		case <-ctx.Done():
+			return
+		case <-tick.C:
+		}
+	}
 }

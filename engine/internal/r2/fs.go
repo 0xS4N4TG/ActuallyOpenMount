@@ -53,6 +53,14 @@ func (c *Client) OpenBucket(ctx context.Context, account, bucket string) (*Bucke
 	return b, nil
 }
 
+// NewStaticBucket opens a bucket at an S3 endpoint with fixed keys. Tests
+// use it with a fake server; the app signs in through OpenBucket.
+func NewStaticBucket(bucket, endpoint, accessKey, secret string) *Bucket {
+	return newBucket(bucket, endpoint, aws.CredentialsProviderFunc(func(context.Context) (aws.Credentials, error) {
+		return aws.Credentials{AccessKeyID: accessKey, SecretAccessKey: secret}, nil
+	}))
+}
+
 func (b *Bucket) checkAccess(ctx context.Context) error {
 	_, err := b.client.ListObjectsV2(ctx, &s3.ListObjectsV2Input{
 		Bucket: &b.name, MaxKeys: aws.Int32(1),

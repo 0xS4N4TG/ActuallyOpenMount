@@ -918,7 +918,9 @@ struct DeletedTab: View {
                             }
                         }
                         .cleanCard()
-                        Text("Items are removed for good 30 days after you delete them. Right-click an item to delete it now.")
+                        Text(model.storageProvider == .google
+                             ? "Items are removed for good 30 days after you delete them. Right-click an item to delete it now."
+                             : "Items are removed for good 30 days after you delete them. Right-click an item to delete it now. They are kept in your own \(model.storageProvider.name) and count toward its storage until then.")
                             .font(.callout)
                             .foregroundStyle(.secondary)
                             .padding(.horizontal, 4)

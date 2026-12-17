@@ -15,8 +15,14 @@ the bucket private, including its public development URL and custom domains.
 Each provider has its own vault. Signing out and connecting another provider
 opens or creates the vault there. It does not migrate any data.
 
-R2 deletes are permanent. Recently Deleted, file versions and share links
-use Google Drive features and are currently available only on Google Drive.
+Deleted files go to Recently Deleted for 30 days, like on Google Drive. They
+wait in `Sealdrive/trash/` in your own bucket, still encrypted, so they count
+toward the bucket's storage until they are restored or removed. Every Mac
+that opens the vault sees the same Recently Deleted, and Lockling empties
+items older than 30 days itself while it is running. Lockling doesn't use
+R2 lifecycle rules, so its token needs no more than object read and write.
+File versions and share links use Google Drive features and are currently
+available only on Google Drive.
 Lockling uses the S3-compatible API and uploads large encrypted files in
 parts. R2 permits up to 4.995 TiB per uploaded object, including encryption
 overhead. See [R2 limits](https://developers.cloudflare.com/r2/platform/limits/).

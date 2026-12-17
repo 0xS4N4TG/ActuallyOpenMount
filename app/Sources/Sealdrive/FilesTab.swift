@@ -170,7 +170,7 @@ struct FilesTab: View {
             }
             Button("Cancel", role: .cancel) {}
         } message: {
-            Text(!model.capabilities.recentlyDeleted ? "\(confirmDelete.count == 1 ? "This item" : "These items") will be permanently deleted from \(model.storageProvider.name). Lockling can't bring \(confirmDelete.count == 1 ? "it" : "them") back." : confirmDelete.count == 1
+            Text(confirmDelete.count == 1
                  ? "It moves to Recently Deleted, where you can restore it for 30 days."
                  : "They move to Recently Deleted, where you can restore them for 30 days.")
         }

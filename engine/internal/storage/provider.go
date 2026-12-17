@@ -28,8 +28,9 @@ func (p Provider) Name() string {
 // The app keeps the same table (AppModel.StorageProvider.capabilities);
 // change both together.
 type Capabilities struct {
-	// RecentlyDeleted: deleted items wait in a bin and can be restored.
-	// Without it, deletes are permanent.
+	// RecentlyDeleted: deleted items wait in a bin and can be restored,
+	// for 30 days. Google Drive has its own bin; the other providers
+	// keep one in a folder inside the person's own storage (trash.go).
 	RecentlyDeleted bool `json:"recentlyDeleted"`
 	// Versions: earlier versions of a file can be listed and restored.
 	Versions bool `json:"versions"`
@@ -43,7 +44,7 @@ func (p Provider) Capabilities() Capabilities {
 	if p == Google {
 		return Capabilities{RecentlyDeleted: true, Versions: true, ShareLinks: true}
 	}
-	return Capabilities{}
+	return Capabilities{RecentlyDeleted: true}
 }
 
 // Provider returns which cloud this backend talks to.

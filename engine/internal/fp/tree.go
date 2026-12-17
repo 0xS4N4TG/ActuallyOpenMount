@@ -145,6 +145,22 @@ func (t *Tree) Buried(p string) bool {
 	return t.buried(p)
 }
 
+// Unbury forgets that p (or a folder above it) was just deleted, after
+// the item was restored, so the next listing shows it again.
+func (t *Tree) Unbury(p string) {
+	t.mu.Lock()
+	defer t.mu.Unlock()
+	t.unbury(p)
+}
+
+func (t *Tree) unbury(p string) {
+	for q := range t.tomb {
+		if p == q || strings.HasPrefix(p, q+"/") {
+			delete(t.tomb, q)
+		}
+	}
+}
+
 // isHeld says whether p, or a folder above it, is being renamed or made
 // right now. Call with mu held.
 func (t *Tree) isHeld(p string) bool {
