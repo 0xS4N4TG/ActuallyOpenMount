@@ -177,6 +177,17 @@ struct SettingsTab: View {
                     }
                     Hairline()
                     settingsRow("Licence", value: "GPL-3.0, free and open source")
+                    Hairline()
+                    HStack {
+                        Text("Lockling is free. If it helps you, you can buy me a coffee.")
+                            .font(.system(size: 13)).foregroundStyle(.secondary)
+                        Spacer()
+                        GlassPillButton(title: "Support Lockling", icon: "cup.and.saucer.fill") {
+                            if let url = URL(string: "https://buymeacoffee.com/0xs4n4tg") {
+                                NSWorkspace.shared.open(url)
+                            }
+                        }
+                    }
                 }
 
                 ErrorLine(text: error ?? model.message)
