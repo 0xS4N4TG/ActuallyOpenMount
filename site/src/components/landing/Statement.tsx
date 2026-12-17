@@ -2,8 +2,12 @@
 
 import { useEffect, useRef, useState } from "react";
 import { BRAND } from "@/brand";
+import { CycleWord } from "../CycleWord";
 
-const TEXT = "Google only sees noise";
+// The first word is a CycleWord (Google, Cloudflare). The rest is the TEXT
+// that flies in letter by letter; the cycling word flies in as one piece.
+const NAME = "Your cloud provider only sees noise";
+const REST = "only sees noise";
 
 // Letters fly into place as the statement rises through the screen. The
 // reference does this on wide screens only, and never with reduced motion.
@@ -78,9 +82,12 @@ export function Statement() {
   return (
     <section className="statement tint" id="statement">
       <div className="wrap">
-        <h2 ref={h} aria-label={armed ? TEXT : undefined}>
+        <h2 ref={h} aria-label={NAME}>
+          <span className={armed ? "c" : undefined} aria-hidden="true">
+            <CycleWord words={["Google", "Dropbox", "Cloudflare", "Backblaze"]} label="your cloud provider" still="Your cloud" hold />
+          </span>{" "}
           {armed
-            ? TEXT.split(/\s+/).map((w, wi, all) => (
+            ? REST.split(/\s+/).map((w, wi, all) => (
                 <span key={wi}>
                   <span className="w" aria-hidden="true">
                     {[...w].map((c, ci) => (
@@ -90,10 +97,10 @@ export function Statement() {
                   {wi < all.length - 1 ? " " : null}
                 </span>
               ))
-            : TEXT}
+            : REST}
         </h2>
         <p className="lead">
-          File contents and file names are encrypted on your Mac before upload. {BRAND.name} has no servers that see your files, and Google
+          File contents and file names are encrypted on your Mac before upload. {BRAND.name} has no servers that see your files, and your cloud
           only ever stores the encrypted copy.
         </p>
       </div>

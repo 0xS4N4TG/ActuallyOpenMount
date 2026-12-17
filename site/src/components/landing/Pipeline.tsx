@@ -32,18 +32,18 @@ const STOPS: { icon: string; name: string; sub: string; h: string; p: string; co
   },
   {
     icon: "cloud",
-    name: "Google Drive",
+    name: "Your cloud",
     sub: "Scrambled copy",
-    h: "Google stores an encrypted copy",
-    p: "Uploads go to your own Google Drive. The app can only see files it made, and Google sees approximate sizes and dates, not contents or names.",
-    code: `My Drive › ${BRAND.name}\n  q3v1kd8g0snm2h7rj5ub4tpc6e   1.2 MB`,
+    h: "Your cloud stores an encrypted copy",
+    p: "Uploads go to your own Google Drive, Dropbox, R2 or B2 storage. The app can only reach what you gave it, and the provider sees approximate sizes and dates, not contents or names.",
+    code: `Your cloud › ${BRAND.name}\n  q3v1kd8g0snm2h7rj5ub4tpc6e   1.2 MB`,
   },
   {
     icon: "link",
     name: "Share link",
     sub: "Only if you share",
     h: "Sharing makes a separate copy",
-    p: "A share link carries its own key after the “#”. The recipient's browser decrypts it, no account needed, and the link expires after 7 days.",
+    p: "A share link carries its own key after the “#”. The recipient's browser decrypts it, no account needed, and the link expires after 7 days. Share links use Google Drive for now.",
     code: `${BRAND.domain}/s#<file>.<key>\n  expires in 7 days`,
   },
 ];
@@ -94,7 +94,7 @@ export function Pipeline() {
     <section className="tint" id="security">
       <div className="wrap">
         <div className="head">
-          <h2>How a file travels from Finder to Google</h2>
+          <h2>How a file travels from Finder to your cloud</h2>
           <p className="lead">Every step before the upload runs on your Mac. Tap a stop to see what happens to the file there.</p>
         </div>
         <div className="pipe">

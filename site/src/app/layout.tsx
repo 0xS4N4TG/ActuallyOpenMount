@@ -13,16 +13,21 @@ const mono = JetBrains_Mono({ subsets: ["latin"], weight: ["400", "500"], variab
 export const metadata: Metadata = {
   metadataBase: new URL(SITE_URL),
   title: {
-    default: `${BRAND.name}: an encrypted drive in Finder, stored in your own Google Drive`,
+    default: `${BRAND.name}: an encrypted drive in Finder, stored in your own cloud`,
     template: `%s · ${BRAND.name}`,
   },
-  description: `${BRAND.name} is a free, open source Mac app that puts an encrypted drive in the Finder sidebar, backed by your own Google Drive. Files are encrypted on your Mac before upload.`,
+  description: `${BRAND.name} is a free, open source Mac app that puts an encrypted drive in the Finder sidebar, backed by your own Google Drive, Dropbox, Cloudflare R2 or Backblaze B2. Files are encrypted on your Mac before upload.`,
   icons: { icon: "/favicon.png", apple: "/icon.png" },
   openGraph: {
     title: `${BRAND.name}: an encrypted drive in Finder`,
-    description: "Your Google Drive in Finder, encrypted on your Mac before it uploads. Free and open source.",
+    description: "Your own cloud in Finder, encrypted on your Mac before it uploads. Google Drive, Dropbox, Cloudflare R2 or Backblaze B2. Free and open source.",
     siteName: BRAND.name,
     type: "website",
+    images: [{ url: "/og.png", width: 1200, height: 630, alt: "Lockling: open code, locked files" }],
+  },
+  twitter: {
+    card: "summary_large_image",
+    images: ["/og.png"],
   },
 };
 

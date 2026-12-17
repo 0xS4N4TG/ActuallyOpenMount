@@ -98,7 +98,7 @@ function DropCard() {
                 {done ? (
                   <span className="tagok">
                     <Check />
-                    Saved to your Drive
+                    Saved to your cloud
                   </span>
                 ) : pct > 0 ? (
                   "Encrypting on your Mac"
@@ -141,7 +141,7 @@ function EncryptCard() {
           bare={
             <div className="seg" role="group" aria-label="Which side">
               <button aria-pressed={!drive} onClick={() => { setDrive(false); setTouched(true); }}>Your Mac</button>
-              <button aria-pressed={drive} onClick={() => { setDrive(true); setTouched(true); }}>Google Drive</button>
+              <button aria-pressed={drive} onClick={() => { setDrive(true); setTouched(true); }}>Your cloud</button>
             </div>
           }
         >
@@ -284,7 +284,7 @@ function DeletedCard() {
         </Win>
       }
     >
-      Deleted files wait in Recently Deleted, still encrypted. Restore them any time within 30 days.
+      Deleted files wait in Recently Deleted, still encrypted. Restore them any time within 30 days. On R2, B2 and Dropbox they wait in a folder inside your own storage.
     </Card>
   );
 }
@@ -315,7 +315,7 @@ function VersionsCard() {
         </Win>
       }
     >
-      Go back to an earlier version of a file whenever you need one.
+      With Google Drive, go back to an earlier version of a file whenever you need one.
     </Card>
   );
 }
@@ -357,7 +357,7 @@ function ShareCard() {
       }
     >
       Right-click a file or a folder in Finder and choose Copy {BRAND.name} Link. The link is on your clipboard at once and
-      expires after 7 days. The key sits after the “#”, and whoever opens it decrypts in their browser with no account.
+      expires after 7 days. The key sits after the “#”, and whoever opens it decrypts in their browser with no account. Share links use Google Drive for now.
     </Card>
   );
 }
@@ -412,7 +412,7 @@ export function Features() {
         <div className="head">
           <h2>What the drive does in Finder</h2>
           <p className="lead">
-            It sits in the Finder sidebar like any cloud drive, and the storage behind it is your own Google Drive.
+            It sits in the Finder sidebar like any cloud drive, and the storage behind it is your own Google Drive, Dropbox, R2 or B2 storage.
             Every card below responds, so try them.
           </p>
         </div>

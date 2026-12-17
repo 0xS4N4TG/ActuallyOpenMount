@@ -1,11 +1,11 @@
-import { LINKS } from "@/brand";
+import { BRAND, LINKS } from "@/brand";
 import { Ico } from "../Icons";
 
 // A joke pricing section: three tiers, one price, identical features.
 const FEATURES = [
   "End-to-end encryption on your Mac",
-  "Storage is whatever your Google Drive has",
-  "Share links with an expiry date",
+  "Storage is whatever your own cloud has",
+  "Expiring share links on Google Drive",
   "Finder integration",
 ];
 
@@ -48,7 +48,7 @@ export function Pricing() {
             </div>
           ))}
         </div>
-        <p className="plannote">All plans are free. Storage comes from your own Google Drive.</p>
+        <p className="plannote">All plans are free. Storage comes from your own Google Drive, Dropbox, Cloudflare R2 or Backblaze B2. If {BRAND.name} helps you, you can <a href={LINKS.coffee}>buy me a coffee</a>.</p>
       </div>
     </section>
   );

@@ -13,7 +13,7 @@ export function Hero() {
           An Actual Open Mount for your Mac <span>completely Free</span>
         </h1>
         <p className="lead">
-          {BRAND.name} puts your Google Drive in Finder, encrypted on your Mac before it uploads.
+          {BRAND.name} puts your own cloud storage in Finder, encrypted on your Mac before it uploads. Works with Google Drive, Dropbox, Cloudflare R2 and Backblaze B2.
         </p>
         <div className="cta">
           <a className="btn primary" href={LINKS.download}>

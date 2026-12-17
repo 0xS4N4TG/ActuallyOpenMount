@@ -416,9 +416,9 @@ export interface FinderDemoHandle {
       var b = tbtn(v[1], 'View ' + v[2], function () { setView(v[0]); }, 'fd-seg-b fd-seg-' + v[0]);
       viewBtns[v[0]] = b; seg.appendChild(b);
     });
-    var lockBtn = el('button', 'fd-tb fd-lockbtn', { type: 'button', 'aria-pressed': 'false', title: 'Show what Google sees', 'aria-label': 'Show what Google sees' });
+    var lockBtn = el('button', 'fd-tb fd-lockbtn', { type: 'button', 'aria-pressed': 'false', title: 'Show what your cloud sees', 'aria-label': 'Show what your cloud sees' });
     lockBtn.appendChild(sym('lock'));
-    lockBtn.appendChild(el('span', 'fd-lockbtn-t', { text: 'What Google sees' }));
+    lockBtn.appendChild(el('span', 'fd-lockbtn-t', { text: 'What your cloud sees' }));
     lockBtn.addEventListener('click', function (e) { e.stopPropagation(); setGoogle(!st.google); });
     var infoBtn = tbtn('info', 'Get Info', function () { showInfo(st.sel || tree); }, 'fd-info-btn');
     var searchBtn = tbtn('search', 'Search', function () { setSearch(!st.searching); }, 'fd-search-btn');
@@ -440,7 +440,7 @@ export interface FinderDemoHandle {
     scopeDone.addEventListener('click', function () { setSearch(false); });
 
     var area = el('div', 'fd-area');
-    var banner = el('div', 'fd-banner', { role: 'status' }, [sym('lock', 'fd-banner-ic'), el('span', null, { text: 'This is all Google Drive stores: scrambled names and sizes.' })]);
+    var banner = el('div', 'fd-banner', { role: 'status' }, [sym('lock', 'fd-banner-ic'), el('span', null, { text: 'This is all your cloud provider stores: scrambled names and sizes.' })]);
     var scroll = el('div', 'fd-scroll', { role: 'listbox', 'aria-label': 'Files' });
     area.appendChild(banner); area.appendChild(scroll);
     var status = el('div', 'fd-status', { 'aria-live': 'polite' });
@@ -848,7 +848,7 @@ export interface FinderDemoHandle {
         { label: 'Copy Lockling Link', act: 'share', fn: function () { copyLink(n); } },
         { sep: true },
         { label: kept ? 'Remove Download' : 'Keep Downloaded', act: 'keep', fn: function () { setKeep(n, !kept); } },
-        { label: 'Show name in Google Drive', act: 'gname', fn: function () { showGName(n); } }
+        { label: 'Show name in the cloud', act: 'gname', fn: function () { showGName(n); } }
       ], x, y);
     }
     function bgMenu(x, y) {
@@ -859,7 +859,7 @@ export interface FinderDemoHandle {
         { label: 'View as Icons', act: 'vicon', check: st.view === 'icon', fn: function () { setView('icon'); } },
         { label: 'View as List', act: 'vlist', check: st.view === 'list', fn: function () { setView('list'); } },
         { sep: true },
-        { label: st.google ? 'Show real names' : 'Show what Google sees', act: 'google', fn: function () { setGoogle(!st.google); } }
+        { label: st.google ? 'Show real names' : 'Show what your cloud sees', act: 'google', fn: function () { setGoogle(!st.google); } }
       ], x, y);
     }
 
@@ -882,7 +882,7 @@ export interface FinderDemoHandle {
       /* Finder shows nothing here */
     }
     function showGName(n) {
-      toast(encOf(n), { lead: 'In Google Drive: ', mono: true, ms: 5200 });
+      toast(encOf(n), { lead: 'In the cloud: ', mono: true, ms: 5200 });
       var r = itemEls[n.id];
       if (r) {
         var lb = r.lb, orig = label(n);
@@ -1264,7 +1264,7 @@ export interface FinderDemoHandle {
 
       if (st.google) {
         body.appendChild(el('pre', 'fd-hex', { text: hexDump(pathOf(n)) }));
-        body.appendChild(el('div', 'fd-ql-line', { text: 'This is the file as Google Drive stores it: ciphertext. Without your key it is noise.' }));
+        body.appendChild(el('div', 'fd-ql-line', { text: 'This is the file as your cloud stores it: ciphertext. Without your key it is noise.' }));
         q.done = true;
         root.appendChild(back);
         later(function () { back.classList.add('fd-in'); }, 10);

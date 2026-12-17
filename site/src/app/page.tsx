@@ -7,6 +7,7 @@ import { Free } from "@/components/landing/Free";
 import { Hero } from "@/components/landing/Hero";
 import { MacFacts } from "@/components/landing/MacFacts";
 import { Pipeline } from "@/components/landing/Pipeline";
+import { Providers } from "@/components/landing/Providers";
 import { Pricing } from "@/components/landing/Pricing";
 import { PrivacySection } from "@/components/landing/PrivacySection";
 import { Setup } from "@/components/landing/Setup";
@@ -24,6 +25,7 @@ export default function Home() {
         <Setup />
         <Pipeline />
         <Compare />
+        <Providers />
         <MacFacts />
         <Free />
         <Pricing />

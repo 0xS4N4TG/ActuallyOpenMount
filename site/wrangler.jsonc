@@ -1,7 +1,11 @@
 {
   "$schema": "node_modules/wrangler/config-schema.json",
   "name": "lockling",
-  "routes": [{ "pattern": "actuallyopenmount.space", "custom_domain": true }],
+  "routes": [
+    { "pattern": "actuallyopenmount.space", "custom_domain": true },
+    { "pattern": "lockling.space", "custom_domain": true },
+    { "pattern": "www.lockling.space", "custom_domain": true }
+  ],
   "main": "worker/index.ts",
   "compatibility_date": "2026-12-08",
   "observability": {

@@ -21,7 +21,7 @@ const TABS = [
   { id: "files", label: "Your files" },
   { id: "names", label: "File names" },
   { id: "key", label: "Your key" },
-  { id: "access", label: "Google access" },
+  { id: "access", label: "Cloud access" },
 ] as const;
 
 export function PrivacySection() {
@@ -82,7 +82,7 @@ export function PrivacySection() {
     <section id="privacy">
       <div className="wrap">
         <div className="head">
-          <h2>Google stores your files without being able to read them</h2>
+          <h2>Your cloud stores your files without being able to read them</h2>
           <p className="lead">
             Your key is made on your Mac. Your files never pass through the developer: the only server of ours is a tiny service that holds half of each share link's key until the link expires.{" "}
             <a className="tlink" href="/privacy" style={{ color: "var(--p-ink)" }}>Read the privacy policy</a>.
@@ -108,7 +108,7 @@ export function PrivacySection() {
 
           <div className="pane" role="tabpanel" id="p-files" aria-labelledby="t-files" hidden={tab !== "files"}>
             <div className="panehead">
-              <h3>Google can&apos;t open a single file</h3>
+              <h3>Your cloud can&apos;t open a single file</h3>
               <p>Contents are encrypted on your Mac before they upload.</p>
             </div>
             <div className="twin">
@@ -126,11 +126,11 @@ export function PrivacySection() {
               <div className="mid" aria-hidden="true">
                 <span><Ico id="lock" /></span>
               </div>
-              <Win title="The copy in Google Drive">
+              <Win title="The copy in your cloud">
                 <div className="mbody" onMouseEnter={churn}>
                   <div className="noise" ref={noiseBox} aria-hidden="true">{noise}</div>
                   <div className="kv" style={{ marginTop: 10 }}>
-                    <span>Readable by Google</span>
+                    <span>Readable by your cloud</span>
                     <b>Nothing</b>
                   </div>
                 </div>
@@ -141,7 +141,7 @@ export function PrivacySection() {
           <div className="pane" role="tabpanel" id="p-names" aria-labelledby="t-names" hidden={tab !== "names"}>
             <div className="panehead">
               <h3>File names are scrambled too</h3>
-              <p>Google sees approximate sizes and dates, nothing more.</p>
+              <p>Your cloud sees approximate sizes and dates, nothing more.</p>
             </div>
             <div className="twin">
               <Win title="In Finder" right="0 bytes on Mac">
@@ -158,7 +158,7 @@ export function PrivacySection() {
               <div className="mid" aria-hidden="true">
                 <span><Ico id="lock" /></span>
               </div>
-              <Win title="In Google Drive">
+              <Win title="In your cloud">
                 <div className="mbody enc">
                   {ROWS.map(([, n, s]) => (
                     <div className="lrow" key={n}>
@@ -200,25 +200,32 @@ export function PrivacySection() {
 
           <div className="pane" role="tabpanel" id="p-access" aria-labelledby="t-access" hidden={tab !== "access"}>
             <div className="panehead">
-              <h3>It can only see files it created</h3>
-              <p>Two Google permissions, both app-only. Never your whole Drive.</p>
+              <h3>It only reaches what you give it</h3>
+              <p>Narrow access on both clouds. Never your whole account.</p>
             </div>
             <div className="twin">
               <div className="keycard" style={{ textAlign: "left" }}>
+                <p className="plabel">With Google Drive:</p>
                 <h4 className="mono">drive.file</h4>
-                <p style={{ margin: "6px 0 0" }}>
+                <p style={{ margin: "6px 0 14px" }}>
                   Create and read the encrypted files {BRAND.name} makes in its own folder. Your other files stay out
                   of reach.
+                </p>
+                <h4 className="mono">drive.appdata</h4>
+                <p style={{ margin: "6px 0 0" }}>
+                  Keep one file, your password-locked key, in Drive&apos;s hidden app folder so your other Macs can
+                  unlock the drive.
                 </p>
               </div>
               <div className="mid" aria-hidden="true">
                 <span><Ico id="check" /></span>
               </div>
               <div className="keycard" style={{ textAlign: "left" }}>
-                <h4 className="mono">drive.appdata</h4>
+                <p className="plabel">With R2, B2 or Dropbox:</p>
+                <h4>One bucket or folder</h4>
                 <p style={{ margin: "6px 0 0" }}>
-                  Keep one file, your password-locked key, in Drive&apos;s hidden app folder so your other Macs can
-                  unlock the drive.
+                  R2 gets a key for the one bucket you choose, renewed every 8 hours. A B2 key works for one bucket,
+                  and Dropbox shows the app only its own folder. The rest of your account stays out of reach.
                 </p>
               </div>
             </div>

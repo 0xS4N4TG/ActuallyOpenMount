@@ -10,7 +10,7 @@ import { mountFinderDemo, type FinderDemoHandle } from "./engine";
 const SCENES: [string, string][] = [
   ["getinfo", "Get Info"],
   ["stream", "Open a 38 GB file"],
-  ["google", "What Google sees"],
+  ["google", "What your cloud sees"],
   ["share", "Copy a share link"],
   ["trash", "Recently Deleted"],
 ];

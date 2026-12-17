@@ -11,7 +11,7 @@ export function FooterLinks() {
             <Logo size={30} />
             <span>{BRAND.name}</span>
           </a>
-          <p>An encrypted drive in the Finder sidebar, backed by your own Google Drive.</p>
+          <p>An encrypted drive in the Finder sidebar, backed by your own cloud storage.</p>
         </div>
         <div>
           <h4>Product</h4>
@@ -37,12 +37,13 @@ export function FooterLinks() {
             <li><a href={LINKS.releases}>Releases</a></li>
             <li><a href="/privacy">Privacy policy</a></li>
             <li><a href={LINKS.author}>@0xS4N4TG on X</a></li>
+            <li><a href={LINKS.coffee}>Buy me a coffee</a></li>
           </ul>
         </div>
       </div>
       <div className="legal">
         <span>© 2026 {BRAND.name} · GPL-3.0 licensed</span>
-        <span>Not affiliated with Google or Apple.</span>
+        <span>Not affiliated with Google, Cloudflare or Apple.</span>
       </div>
     </>
   );
@@ -54,7 +55,7 @@ export function FullFooter() {
     <footer className="closing">
       <div className="wrap">
         <div className="ftop">
-          <p className="fstate">Only you hold the key to your Drive.</p>
+          <p className="fstate">Only you hold the key to your files.</p>
           <div className="fright">
             <a className="btn primary" href={LINKS.download}>
               <Ico id="apple" />
@@ -66,7 +67,7 @@ export function FullFooter() {
         <dl className="fspec">
           <div><dt>Encryption</dt><dd>On your Mac, before upload</dd></div>
           <div><dt>Who holds the key</dt><dd>Only you</dd></div>
-          <div><dt>Where files live</dt><dd>Your own Google Drive</dd></div>
+          <div><dt>Where files live</dt><dd>Your own Google Drive, Dropbox, R2 or B2</dd></div>
         </dl>
         <FooterLinks />
       </div>

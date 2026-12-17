@@ -27,7 +27,7 @@ export function Setup() {
       <div className="wrap">
         <div className="head">
           <h2>Setup takes four steps</h2>
-          <p className="lead">You need a Mac and a Google account. You pick one password, and you save one recovery key.</p>
+          <p className="lead">You need a Mac and a Google or Cloudflare account. You pick one password, and you save one recovery key.</p>
         </div>
         <div className="steps">
           <Card
@@ -51,7 +51,7 @@ export function Setup() {
           <Card
             n={2}
             art="signin"
-            title="Sign in with Google"
+            title="Sign in with Google or Cloudflare"
             viz={
               <Win title="accounts.google.com">
                 <div className="mbody">
@@ -64,7 +64,10 @@ export function Setup() {
               </Win>
             }
           >
-            <p>Your browser opens Google&apos;s own page. The app can only touch files it made, never the rest of your Drive.</p>
+            <p>
+              Your browser opens Google&apos;s own page. The app can only touch files it made, never the rest of your Drive.
+              Using another cloud? Choose Connect Dropbox or Connect Cloudflare R2 and sign in, or paste a Backblaze B2 key for a private bucket.
+            </p>
           </Card>
           <Card
             n={3}

@@ -4,11 +4,14 @@ import { BRAND, LINKS } from "@/brand";
 
 export const metadata: Metadata = {
   title: "Privacy policy",
-  description: `How ${BRAND.name} handles your data and your Google account.`,
+  description: `How ${BRAND.name} handles your data and your Google or Cloudflare account.`,
 };
 
 const SECTIONS = [
   ["google-data", "Data from your Google account"],
+  ["r2-data", "Data from your Cloudflare account"],
+  ["b2-data", "Data from your Backblaze account"],
+  ["dropbox-data", "Data from your Dropbox account"],
   ["use", "How the data is used"],
   ["where", "Where the data goes"],
   ["google-sees", "What Google can still see"],
@@ -29,7 +32,7 @@ export default function Privacy() {
           <div className="dochead">
             <p className="eyebrow">Privacy policy</p>
             <h1>How {n} treats your data</h1>
-            <p className="lead">Last updated 14 December 2026</p>
+            <p className="lead">Last updated 17 December 2026</p>
           </div>
 
           <div className="docgrid">
@@ -48,12 +51,12 @@ export default function Privacy() {
 
             <article className="prose">
               <p>
-                {n} is a Mac app that keeps an encrypted drive in your own Google Drive. This page explains what data{" "}
+                {n} is a Mac app that keeps an encrypted drive in your own cloud storage: Google Drive, Cloudflare R2, Backblaze B2 or Dropbox. This page explains what data{" "}
                 {n} uses, where it goes and who can see it.
               </p>
               <div className="callout">
                 <b>In short:</b> the app has no servers for your files. It doesn&apos;t collect, sell or share your data.
-                Your files are encrypted on your Mac and stored in your own Google Drive, and nobody else, including
+                Your files are encrypted on your Mac and stored in your own Google Drive, Dropbox or storage bucket, and nobody else, including
                 the developer, can read them. The one thing we run is a small function that makes share links expire,
                 used only if you create a share link and described under <a href="#share-links">Share links</a>. It
                 never sees your files.
@@ -81,11 +84,85 @@ export default function Privacy() {
                 </p>
               </section>
 
+              <section id="r2-data">
+                <h2>Data from your Cloudflare account</h2>
+                <p>
+                  This section applies only if you connect Cloudflare R2. {n} signs you in with Cloudflare (OAuth with
+                  PKCE, so there is no client secret in the app) and asks for these permissions:
+                </p>
+                <ul>
+                  <li>read and write access to R2 objects: to create, read, update and delete the encrypted files in the bucket you pick;</li>
+                  <li>the R2 bucket list: so you can choose which bucket to use;</li>
+                  <li>read access to your account settings: to find your account and show which one is connected;</li>
+                  <li>
+                    permission to create short-lived API tokens limited to a bucket: {n} uses it to create a token that
+                    is valid for 8 hours and can reach only the one bucket you pick, and renews it as it expires.
+                  </li>
+                </ul>
+                <p>
+                  Your Cloudflare sign-in tokens are kept in your Mac&apos;s login keychain. {n} revokes the tokens it
+                  made when you sign out or quit the app. Your file contents and file names are encrypted on your Mac
+                  before upload, and your Mac talks directly to Cloudflare, so your files never pass through the
+                  developer.
+                </p>
+                <h3>What Cloudflare can still see</h3>
+                <p>
+                  Cloudflare sees encrypted objects, their sizes and when they change, and nothing else. It
+                  can&apos;t see file contents or names. Cloudflare&apos;s own{" "}
+                  <a href="https://www.cloudflare.com/privacypolicy/">privacy policy</a> covers the data Cloudflare
+                  stores.
+                </p>
+              </section>
+
+              <section id="b2-data">
+                <h2>Data from your Backblaze account</h2>
+                <p>
+                  This section applies only if you connect Backblaze B2. You make an application key in Backblaze,
+                  ideally limited to one private bucket, and paste it into {n}. {n} checks with Backblaze that the key
+                  can list, read, write and delete files, and uses it only for the encrypted files in that bucket.
+                </p>
+                <p>
+                  The key ID, the application key and the bucket name are kept in your Mac&apos;s login keychain and
+                  sent only to Backblaze. To stop {n} using the key, delete it in Backblaze, or sign out in {n} and then
+                  delete it.
+                </p>
+                <h3>What Backblaze can still see</h3>
+                <p>
+                  Backblaze sees encrypted files, their sizes and when they change. It can&apos;t see file contents or
+                  names. Backblaze&apos;s own <a href="https://www.backblaze.com/company/policy/privacy">privacy policy</a>{" "}
+                  covers the data Backblaze stores.
+                </p>
+              </section>
+
+              <section id="dropbox-data">
+                <h2>Data from your Dropbox account</h2>
+                <p>
+                  This section applies only if you connect Dropbox. {n} signs you in with Dropbox (OAuth with PKCE, so
+                  there is no app secret in the app) as an app-folder app: it can see only <code>Apps/{n}</code> in your
+                  Dropbox, never your other files. It asks for these permissions:
+                </p>
+                <ul>
+                  <li>read and write file contents and file details: to create, read, update and delete the encrypted files in its own folder;</li>
+                  <li>basic account details: to show which account is connected and how much space is free.</li>
+                </ul>
+                <p>
+                  Your Dropbox sign-in tokens are kept in your Mac&apos;s login keychain. Dropbox keeps its own history
+                  of changed and deleted files for a while, depending on your plan. Everything in that history is
+                  encrypted too.
+                </p>
+                <h3>What Dropbox can still see</h3>
+                <p>
+                  Dropbox sees encrypted files, their sizes and when they change. It can&apos;t see file contents or
+                  names. Dropbox&apos;s own <a href="https://www.dropbox.com/privacy">privacy policy</a> covers the data
+                  Dropbox stores.
+                </p>
+              </section>
+
               <section id="use">
                 <h2>How the data is used</h2>
                 <p>
-                  {n} uses Google data only to store, show, sync and restore your own encrypted files. It doesn&apos;t
-                  use Google data for advertising, doesn&apos;t use it to train AI or machine learning models, and
+                  {n} uses data from your cloud account only to store, show, sync and restore your own encrypted files. It doesn&apos;t
+                  use that data for advertising, doesn&apos;t use it to train AI or machine learning models, and
                   doesn&apos;t let anyone read it.
                 </p>
               </section>
@@ -94,13 +171,13 @@ export default function Privacy() {
                 <h2>Where the data goes</h2>
                 <ul>
                   <li>
-                    Your Mac talks directly to Google&apos;s servers (<code>googleapis.com</code>), so your files
+                    Your Mac talks directly to Google&apos;s servers (<code>googleapis.com</code>), or to Cloudflare&apos;s, Backblaze&apos;s or Dropbox&apos;s if you use one of those, so your files
                     never pass through the developer. The only other server it contacts is the share-link expiry
                     function, and only when you create or turn off a share link (see{" "}
                     <a href="#share-links">Share links</a>).
                   </li>
-                  <li>File contents and file names are encrypted on your Mac before upload. Google stores only encrypted data.</li>
-                  <li>Your sign-in token and encryption key are kept in your Mac&apos;s login keychain.</li>
+                  <li>File contents and file names are encrypted on your Mac before upload. Your cloud provider stores only encrypted data.</li>
+                  <li>Your sign-in tokens and encryption key are kept in your Mac&apos;s login keychain.</li>
                   <li>{n} has no analytics, tracking, ads or crash reporting.</li>
                 </ul>
               </section>
@@ -117,7 +194,7 @@ export default function Privacy() {
               <section id="share-links">
                 <h2>Share links</h2>
                 <p>
-                  Share links are optional. You only create one when you choose to share a file or a folder. Here is
+                  Share links are optional and currently work with Google Drive only. You only create one when you choose to share a file or a folder. Here is
                   exactly what happens.
                 </p>
                 <h3>What the link contains</h3>
@@ -174,7 +251,7 @@ export default function Privacy() {
 
               <section id="deleting">
                 <h2>Keeping and deleting your data</h2>
-                <p>Your data stays in your own Google Drive until you delete it. To remove everything:</p>
+                <p>Your data stays in your own Google Drive, Dropbox or bucket until you delete it. To remove everything from Google Drive:</p>
                 <ul>
                   <li>delete the <code>{BRAND.driveFolder}</code> folder from your Google Drive;</li>
                   <li>
@@ -184,6 +261,27 @@ export default function Privacy() {
                   <li>
                     remove {n}&apos;s access at{" "}
                     <a href="https://myaccount.google.com/permissions">myaccount.google.com/permissions</a>;
+                  </li>
+                  <li>delete the app from your Mac.</li>
+                </ul>
+                <p>To remove everything from Cloudflare R2:</p>
+                <ul>
+                  <li>delete the encrypted objects from the bucket you used, including the <code>trash</code> folder of Recently Deleted files;</li>
+                  <li>sign out of {n}, which revokes the tokens it made;</li>
+                  <li>delete the app from your Mac.</li>
+                </ul>
+                <p>To remove everything from Backblaze B2:</p>
+                <ul>
+                  <li>delete the encrypted files from the bucket you used, including the <code>trash</code> folder;</li>
+                  <li>sign out of {n}, then delete the application key in Backblaze;</li>
+                  <li>delete the app from your Mac.</li>
+                </ul>
+                <p>To remove everything from Dropbox:</p>
+                <ul>
+                  <li>delete the <code>Apps/{n}</code> folder from your Dropbox;</li>
+                  <li>
+                    sign out of {n}, and remove its access under Settings → Connected apps on{" "}
+                    <a href="https://www.dropbox.com/account/connected_apps">dropbox.com</a>;
                   </li>
                   <li>delete the app from your Mac.</li>
                 </ul>

@@ -16,6 +16,7 @@ export const LINKS = {
   releases: `${BRAND.repo}/releases`,
   issues: `${BRAND.repo}/issues`,
   author: "https://x.com/0xS4N4TG",
+  coffee: "https://buymeacoffee.com/0xs4n4tg",
 } as const;
 
 export const REQUIREMENTS = "macOS 13 or later";
