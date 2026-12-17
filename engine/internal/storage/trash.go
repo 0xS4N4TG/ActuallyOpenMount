@@ -117,6 +117,7 @@ func newTrashID() string {
 
 func recordPath(id string) string { return path.Join(TrashFolder, id+".json") }
 func itemRoot(id string) string   { return path.Join(TrashFolder, id) }
+func itemKey(id string) string    { return trashKeyPrefix + id }
 func trashKey(id, rel string) string {
 	return trashKeyPrefix + id + "/" + rel
 }
@@ -349,13 +350,28 @@ func (s *trashStore) record(ctx context.Context, id string) (*trashRecord, error
 		return nil, err
 	}
 	var rec trashRecord
-	if err := json.Unmarshal(b, &rec); err != nil || rec.Path == "" || rec.Version != 1 {
+	if err := json.Unmarshal(b, &rec); err != nil || rec.Version != 1 || !validRecordPath(rec.Path) {
 		return nil, fmt.Errorf("Recently Deleted record %s is damaged", id)
 	}
 	s.mu.Lock()
 	s.records[id] = &rec
 	s.mu.Unlock()
 	return &rec, nil
+}
+
+// validRecordPath says whether a path from a record (which the storage
+// provider could have written) is a plain relative path with no way out of
+// the item's folder.
+func validRecordPath(p string) bool {
+	if p == "" || path.IsAbs(p) || path.Clean(p) != p || p == "." || strings.ContainsRune(p, '\\') || strings.ContainsRune(p, 0) {
+		return false
+	}
+	for _, seg := range strings.Split(p, "/") {
+		if seg == ".." || seg == "" || seg == "." {
+			return false
+		}
+	}
+	return true
 }
 
 // ---- deleting -----------------------------------------------------------
@@ -781,7 +797,8 @@ func (t *Trash) PlainPath(e TrashEntry) (string, error) {
 	return t.cipher.DecryptFileName(e.Path)
 }
 
-// Open reads the encrypted bytes of a deleted file.
+// Open reads the encrypted bytes of a deleted file. The file is checked
+// against the signed file list before any of it is returned.
 func (t *Trash) Open(ctx context.Context, id string) (io.ReadCloser, error) {
 	r, err := t.s.record(ctx, id)
 	if err != nil {
@@ -794,7 +811,24 @@ func (t *Trash) Open(ctx context.Context, id string) (io.ReadCloser, error) {
 	if err != nil {
 		return nil, err
 	}
-	return o.Open(ctx)
+	tracker := t.s.getTracker()
+	if tracker == nil {
+		return o.Open(ctx)
+	}
+	rc, err := o.Open(ctx)
+	if err != nil {
+		return nil, err
+	}
+	header := make([]byte, gate.HeaderSize)
+	n, _ := io.ReadFull(rc, header)
+	if err := tracker.CheckTrashed(trashKey(id, r.Path), header[:n], o.Size()); err != nil {
+		rc.Close()
+		return nil, errNotRestored{err}
+	}
+	return struct {
+		io.Reader
+		io.Closer
+	}{io.MultiReader(bytes.NewReader(header[:n]), rc), rc}, nil
 }
 
 // DeleteForever removes an item from Recently Deleted for good.
@@ -806,6 +840,11 @@ func (t *Trash) DeleteForever(ctx context.Context, id string) error {
 	// item is still listed and can be deleted again.
 	if err := removeTree(ctx, t.s.top, itemRoot(id)); err != nil {
 		return err
+	}
+	// Its place in the signed list is used up, so nothing put back under
+	// this ID later can be restored.
+	if tr := t.s.getTracker(); tr != nil {
+		tr.Discarded(itemKey(id))
 	}
 	return t.s.dropRecord(ctx, id)
 }
@@ -940,6 +979,9 @@ func (t *Trash) Restore(ctx context.Context, id string) (string, error) {
 	// Whatever is left of the item (folders) goes, then the record.
 	if err := removeTree(ctx, t.s.top, root); err != nil {
 		log.Printf("trash: couldn't tidy %s: %v", root, err)
+	}
+	if tracker != nil {
+		tracker.Discarded(itemKey(id))
 	}
 	if err := t.s.dropRecord(ctx, id); err != nil {
 		return "", err

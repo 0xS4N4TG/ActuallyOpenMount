@@ -424,3 +424,78 @@ func TestGarbage(t *testing.T) {
 		t.Fatal(err)
 	}
 }
+
+// A deleted file comes back only as it was deleted, and only once.
+func TestRestoredFromRecentlyDeleted(t *testing.T) {
+	m := open(t, opts(t, newMem(), t.TempDir(), "a"))
+	h1, h2 := header(), header()
+	upload(m, "A", h1, 100)
+	// Delete: the entry moves to a private key (as the storage layer does).
+	m.Moved("A", "~trash/id1/A")
+	m.Removed("~trash/id1/A")
+
+	// Another file under that name, or the same file cut short, is refused.
+	if err := m.CheckTrashed("~trash/id1/A", h2, 100); !errors.Is(err, ErrChanged) {
+		t.Fatalf("other file: %v", err)
+	}
+	if err := m.Restored("~trash/id1/A", "A", h1, 50); !errors.Is(err, ErrChanged) {
+		t.Fatalf("truncated: %v", err)
+	}
+	if err := m.CheckTrashed("~trash/id1/A", h1, 100); err != nil {
+		t.Fatalf("the deleted file: %v", err)
+	}
+	if err := m.Restored("~trash/id1/A", "B", h1, 100); err != nil {
+		t.Fatalf("restore: %v", err)
+	}
+	if err := m.CheckOpen(ctx, "B", h1, 100); err != nil {
+		t.Fatalf("restored file: %v", err)
+	}
+	// The same deleted file can't be restored again or opened from the trash.
+	if err := m.Restored("~trash/id1/A", "C", h1, 100); !errors.Is(err, ErrChanged) {
+		t.Fatalf("second restore: %v", err)
+	}
+	if err := m.CheckTrashed("~trash/id1/A", h1, 100); !errors.Is(err, ErrChanged) {
+		t.Fatalf("open after restore: %v", err)
+	}
+
+	// Removed for good: nothing planted back under that key restores.
+	upload(m, "D", h2, 10)
+	m.Moved("D", "~trash/id2/D")
+	m.Removed("~trash/id2/D")
+	m.Discarded("~trash/id2")
+	if err := m.Restored("~trash/id2/D", "D", h2, 10); !errors.Is(err, ErrChanged) {
+		t.Fatalf("restore after delete forever: %v", err)
+	}
+	// An ID the list never saw is refused too.
+	if err := m.Restored("~trash/id3/X", "X", h2, 10); !errors.Is(err, ErrChanged) {
+		t.Fatalf("unknown key: %v", err)
+	}
+}
+
+// The older nonce an upload remembers while it is on its way is not a way
+// to bring back an earlier version of a deleted file.
+func TestRestoredRefusesAnOlderNonce(t *testing.T) {
+	m := open(t, opts(t, newMem(), t.TempDir(), "a"))
+	old, cur := header(), header()
+	n1, _ := nonceOf(old)
+	n2, _ := nonceOf(cur)
+	// A finished file that still carries an old nonce.
+	m.mu.Lock()
+	m.entries["~trash/id1/A"] = Entry{Nonce: n2, Prev: n1, Size: 100, Del: true}
+	m.entries["~trash/id2/A"] = Entry{Nonce: n2, Prev: n1, Size: -1, Del: true}
+	m.mu.Unlock()
+	if err := m.Restored("~trash/id1/A", "A", old, 100); !errors.Is(err, ErrChanged) {
+		t.Fatalf("rollback of a finished delete: %v", err)
+	}
+	if err := m.CheckTrashed("~trash/id1/A", old, 100); !errors.Is(err, ErrChanged) {
+		t.Fatalf("rollback on open: %v", err)
+	}
+	if err := m.Restored("~trash/id1/A", "A", cur, 100); err != nil {
+		t.Fatalf("the current file: %v", err)
+	}
+	// Deleted while still uploading: the version that was there before is
+	// what the drive has.
+	if err := m.Restored("~trash/id2/A", "A2", old, 100); err != nil {
+		t.Fatalf("deleted mid-upload: %v", err)
+	}
+}

@@ -18,6 +18,7 @@ import (
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fakeb2"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/fakes3"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/gate"
+	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/integrity"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/r2"
 	"github.com/0xS4N4TG/ActuallyOpenMount/engine/internal/vault"
 	"github.com/rclone/rclone/fs/object"
@@ -741,4 +742,205 @@ func TestB2TidyKeepsTheTrash(t *testing.T) {
 	if got := mustRead(t, s, "a.txt"); string(got) != "version two, replaced" {
 		t.Fatalf("a.txt: %q", got)
 	}
+}
+
+// openTracked opens the drive with a signed file list, as the engine does.
+func (c trashCloud) openTracked(t *testing.T, master vault.MasterKey) *Stack {
+	t.Helper()
+	base, err := c.b().AppData(c.ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	man, err := integrity.Open(c.ctx, integrity.Options{
+		Store: ManifestStore{F: base}, Key: bytes.Repeat([]byte{9}, 32), VaultID: "v1",
+		StateDir: t.TempDir(), Writer: "test", Fresh: true,
+	})
+	if err != nil {
+		t.Fatal(err)
+	}
+	s, err := Open(c.ctx, c.b(), master, gate.NewController(),
+		Options{CacheDir: filepath.Join(t.TempDir(), "cache"), WriteBack: 100 * time.Millisecond, Tracker: man})
+	if err != nil {
+		t.Fatal(err)
+	}
+	return s
+}
+
+// plant writes a file straight into the storage, the way the provider (or
+// someone with its keys) could.
+func plant(t *testing.T, s *Stack, remote string, data []byte) {
+	t.Helper()
+	top := s.Trash.s.top
+	src := object.NewStaticObjectInfo(remote, time.Now(), int64(len(data)), true, nil, top)
+	if o, err := top.NewObject(context.Background(), remote); err == nil {
+		if err := o.Update(context.Background(), bytes.NewReader(data), src); err != nil {
+			t.Fatal(err)
+		}
+		return
+	}
+	if !s.Trash.s.flat {
+		_ = top.Mkdir(context.Background(), path.Dir(remote))
+	}
+	if _, err := top.Put(context.Background(), bytes.NewReader(data), src); err != nil {
+		t.Fatal(err)
+	}
+}
+
+func dropCached(s *Stack) {
+	s.Trash.s.mu.Lock()
+	s.Trash.s.records = map[string]*trashRecord{}
+	s.Trash.s.mu.Unlock()
+}
+
+// Records come from storage the provider controls: a path that leads out of
+// the item's folder, or an ID that isn't one of ours, is refused.
+func TestTrashRefusesForgedRecords(t *testing.T) {
+	trashClouds(t, func(t *testing.T, c trashCloud) {
+		ctx := c.ctx
+		s := c.open(t, vault.NewMasterKey())
+		defer s.Close(5 * time.Second)
+		put(t, s, "a.txt", []byte("alpha"))
+		if err := s.VFS.Remove("a.txt"); err != nil {
+			t.Fatal(err)
+		}
+		items := list(t, s)
+		if len(items) != 1 {
+			t.Fatalf("trash: %v", items)
+		}
+		id := items[0].ID
+		for _, bad := range []string{"../data/x", "/etc/passwd", "a/../../b", "a/./b", "a//b", "./a", "..", ".", "", "a/", "a\\b"} {
+			forged, _ := json.Marshal(map[string]any{"v": 1, "path": bad, "deletedAt": time.Now()})
+			plant(t, s, recordPath(id), forged)
+			dropCached(s)
+			if _, err := s.Trash.Open(ctx, id); err == nil {
+				t.Errorf("Open accepted the path %q", bad)
+			}
+			if _, err := s.Trash.Restore(ctx, id); err == nil {
+				t.Errorf("Restore accepted the path %q", bad)
+			}
+			if err := s.Trash.DeleteForever(ctx, id); err == nil {
+				t.Errorf("DeleteForever accepted the path %q", bad)
+			}
+			if got := list(t, s); len(got) != 0 {
+				t.Errorf("the list shows a record with the path %q", bad)
+			}
+		}
+		if n := len(c.trash()); n != 2 {
+			t.Fatalf("a refused record changed the trash folder: %d files", n)
+		}
+		// IDs must be exactly 32 lowercase hex characters.
+		for _, badID := range []string{"../data", "../../Sealdrive/data/x", strings.ToUpper(id), id + "0", id[:31], id[:31] + "g", ""} {
+			if _, err := s.Trash.Open(ctx, badID); err == nil {
+				t.Errorf("Open accepted the ID %q", badID)
+			}
+			if _, err := s.Trash.Restore(ctx, badID); err == nil {
+				t.Errorf("Restore accepted the ID %q", badID)
+			}
+			if err := s.Trash.DeleteForever(ctx, badID); err == nil {
+				t.Errorf("DeleteForever accepted the ID %q", badID)
+			}
+		}
+		if n := len(c.data()); n != 0 {
+			t.Fatalf("something reached the drive: %v", c.data())
+		}
+	})
+}
+
+// A file in Recently Deleted is checked against the signed list when it is
+// opened and when it is restored, and each deleted file is good once.
+func TestTrashChecksDeletedFilesAgainstTheSignedList(t *testing.T) {
+	trashClouds(t, func(t *testing.T, c trashCloud) {
+		ctx := c.ctx
+		s := c.openTracked(t, vault.NewMasterKey())
+		defer s.Close(5 * time.Second)
+		put(t, s, "a.txt", []byte("alpha"))
+		put(t, s, "b.txt", []byte("bravo"))
+		for _, n := range []string{"a.txt", "b.txt"} {
+			if err := s.VFS.Remove(n); err != nil {
+				t.Fatal(err)
+			}
+		}
+		items := list(t, s)
+		if len(items) != 2 {
+			t.Fatalf("trash: %v", items)
+		}
+		byName := map[string]TrashEntry{}
+		for _, it := range items {
+			p, _ := s.Trash.PlainPath(it)
+			byName[p] = it
+		}
+		a, b := byName["a.txt"], byName["b.txt"]
+		readTrashed := func(e TrashEntry) []byte {
+			var out []byte
+			for k, v := range c.trash() {
+				if strings.HasSuffix(k, "/"+e.ID+"/"+e.Path) {
+					out = v
+				}
+			}
+			return out
+		}
+		bObj := path.Join(itemRoot(b.ID), b.Path)
+		aObj := path.Join(itemRoot(a.ID), a.Path)
+		aBytes, bBytes := readTrashed(a), readTrashed(b)
+		if len(aBytes) == 0 || len(bBytes) == 0 {
+			t.Fatal("couldn't read the trashed files")
+		}
+
+		// The untouched file opens.
+		rc, err := s.Trash.Open(ctx, a.ID)
+		if err != nil {
+			t.Fatal(err)
+		}
+		_ = rc.Close()
+
+		// b's bytes under a's name (a swap in storage): refused to open
+		// and to restore, and nothing reaches the drive.
+		plant(t, s, aObj, bBytes)
+		if _, err := s.Trash.Open(ctx, a.ID); err == nil {
+			t.Fatal("Open returned a swapped file")
+		}
+		if _, err := s.Trash.Restore(ctx, a.ID); err == nil {
+			t.Fatal("Restore accepted a swapped file")
+		}
+		if n := len(c.data()); n != 0 {
+			t.Fatalf("the swapped file reached the drive: %v", c.data())
+		}
+		// Put the right bytes back and it restores.
+		plant(t, s, aObj, aBytes)
+		if back, err := s.Trash.Restore(ctx, a.ID); err != nil || back != "a.txt" {
+			t.Fatalf("restore: %q %v", back, err)
+		}
+
+		// Restoring the same deleted file twice: plant it and its record
+		// again, and the signed list refuses it.
+		plant(t, s, aObj, aBytes)
+		rec, _ := json.Marshal(trashRecord{Version: 1, Path: a.Path, Size: a.Size, DeletedAt: a.DeletedAt})
+		plant(t, s, recordPath(a.ID), rec)
+		dropCached(s)
+		if _, err := s.Trash.Open(ctx, a.ID); err == nil {
+			t.Fatal("Open accepted a file that was restored already")
+		}
+		if _, err := s.Trash.Restore(ctx, a.ID); err == nil {
+			t.Fatal("restored the same deleted file twice")
+		}
+		_ = s.Trash.DeleteForever(ctx, a.ID) // clear the planted copy
+
+		// After Delete Forever the same bytes planted back are refused.
+		if err := s.Trash.DeleteForever(ctx, b.ID); err != nil {
+			t.Fatal(err)
+		}
+		plant(t, s, bObj, bBytes)
+		rec, _ = json.Marshal(trashRecord{Version: 1, Path: b.Path, Size: b.Size, DeletedAt: b.DeletedAt})
+		plant(t, s, recordPath(b.ID), rec)
+		dropCached(s)
+		if _, err := s.Trash.Open(ctx, b.ID); err == nil {
+			t.Fatal("Open accepted a file removed for good")
+		}
+		if _, err := s.Trash.Restore(ctx, b.ID); err == nil {
+			t.Fatal("restored a file removed for good")
+		}
+		if n := len(c.data()); n != 1 {
+			t.Fatalf("drive holds %d files, want only the one restored: %v", n, c.data())
+		}
+	})
 }
