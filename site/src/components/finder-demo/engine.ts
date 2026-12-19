@@ -1022,7 +1022,7 @@ export interface FinderDemoHandle {
       appWin.appendChild(body);
     }
     function copyLink(n) {
-      openApp('link', { name: n.name, url: 'https://actuallyopenmount.space/s#1xK9mQ7b.7f3a9c2e.Qm2dT8' });
+      openApp('link', { name: n.name, url: 'https://lockling.space/s#1xK9mQ7b.7f3a9c2e.Qm2dT8' });
     }
     /* Finder's own cloud-download ring on the icon while a cloud-only file opens. */
     function ringOn(n) {
