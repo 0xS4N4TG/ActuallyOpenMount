@@ -12,9 +12,7 @@
 
 Your cloud provider can read every file you upload, and so can anyone who gets into your account. Lockling encrypts files and their names on your Mac before they leave it, then shows the result as a normal drive in Finder. The cloud only ever stores scrambled data.
 
-<p align="center"><img src="docs/media/providers.svg" alt="Stored in your own Google Drive, Cloudflare R2, Dropbox or Backblaze B2" width="640"></p>
-
-Bring the cloud you already pay for. Free and open source (GPL-3.0).
+It works with your own Google Drive, Cloudflare R2, Dropbox or Backblaze B2. Bring the cloud you already pay for. Free and open source (GPL-3.0).
 
 - Files and names are encrypted on your Mac before upload.
 - Files take no space until opened, and big files stream.
