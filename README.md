@@ -12,13 +12,23 @@
 
 Your cloud provider can read every file you upload, and so can anyone who gets into your account. Lockling encrypts files and their names on your Mac before they leave it, then shows the result as a normal drive in Finder. The cloud only ever stores scrambled data.
 
-It works with your own Google Drive, Dropbox, Backblaze B2 bucket or Cloudflare R2 bucket. Free and open source (GPL-3.0).
+<p align="center"><img src="docs/media/providers.svg" alt="Stored in your own Google Drive, Cloudflare R2, Dropbox or Backblaze B2" width="640"></p>
+
+Bring the cloud you already pay for. Free and open source (GPL-3.0).
 
 - Files and names are encrypted on your Mac before upload.
 - Files take no space until opened, and big files stream.
-- Share a file or folder with an expiring link on Google Drive.
+- Deleted files wait 30 days in Recently Deleted, kept in your own storage.
 - Open your vault on another Mac with your password. Quick search is available with ⌃⌥O.
-- Every provider has Recently Deleted: deleted files wait 30 days, kept in your own Drive, Dropbox, B2 or R2 storage. Older versions are Google Drive only.
+- Expiring share links and version history (Google Drive for now).
+
+| | Google Drive | Cloudflare R2 | Dropbox | Backblaze B2 |
+|---|:-:|:-:|:-:|:-:|
+| Encrypted drive in Finder | ✓ | ✓ | ✓ | ✓ |
+| Recently Deleted (30 days) | ✓ | ✓ | ✓ | ✓ |
+| Share links | ✓ | not yet | not yet | not yet |
+| Version history | ✓ | – | – | – |
+| Free storage | 15 GB | 10 GB | 2 GB | 10 GB |
 
 ## Install
 
@@ -29,10 +39,10 @@ xattr -dr com.apple.quarantine /Applications/Lockling.app
 ```
 
 The app isn't notarized yet, so macOS blocks the first open without this. Then turn Lockling on in
-**System Settings → General → Login Items & Extensions → File Providers**.
+**System Settings → General → Login Items & Extensions → File Providers**, open it and pick your cloud:
 
-Other storage:
-
+- Google Drive signs in with Google. See [Google Drive setup](docs/google-setup.md) for the
+  maintainer configuration.
 - Dropbox signs in through the browser and uses its own app folder. See
   [Dropbox setup](docs/dropbox-setup.md) for the maintainer configuration.
 - Backblaze B2 takes an Application Key you make in Backblaze. See
