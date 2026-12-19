@@ -2,7 +2,17 @@
 
 **[actuallyopenmount.space](https://actuallyopenmount.space)**: the actually open OpenMount.
 
-An encrypted drive in Finder, stored in your own Google Drive, Dropbox, Backblaze B2 bucket or Cloudflare R2 bucket. Free and open source (GPL-3.0).
+[![Latest release](https://img.shields.io/github/v/release/0xS4N4TG/lockling)](https://github.com/0xS4N4TG/lockling/releases/latest)
+[![License: GPL-3.0](https://img.shields.io/badge/license-GPL--3.0-blue)](LICENSE)
+![macOS 13+](https://img.shields.io/badge/macOS-13%2B-black)
+
+![Lockling in Finder: browsing, what Google sees, streaming a 38 GB file, a share link and Recently Deleted](docs/media/demo.gif)
+
+<sub>[Watch with sound on X](https://x.com/0xs4n4tg/status/2132555138384715850)</sub>
+
+Your cloud provider can read every file you upload, and so can anyone who gets into your account. Lockling encrypts files and their names on your Mac before they leave it, then shows the result as a normal drive in Finder. The cloud only ever stores scrambled data.
+
+It works with your own Google Drive, Dropbox, Backblaze B2 bucket or Cloudflare R2 bucket. Free and open source (GPL-3.0).
 
 - Files and names are encrypted on your Mac before upload.
 - Files take no space until opened, and big files stream.
@@ -12,7 +22,7 @@ An encrypted drive in Finder, stored in your own Google Drive, Dropbox, Backblaz
 
 ## Install
 
-Download from [actuallyopenmount.space](https://actuallyopenmount.space), drag it to Applications, then run:
+Download from [lockling.space](https://lockling.space), drag it to Applications, then run:
 
 ```sh
 xattr -dr com.apple.quarantine /Applications/Lockling.app
